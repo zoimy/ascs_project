@@ -1,0 +1,35 @@
+[project]
+name = "catch-the-false-breaker"
+version = "0.1.0"
+description = "Defensive OT/SCADA digital twin on a synthetic Moldova-like 110/10 kV distribution feeder"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "pandapower>=2.14.0",
+    "numpy>=1.26.0",
+    "scipy>=1.12.0",
+    "pandas>=2.2.0",
+    "scikit-learn>=1.4.0",
+    "simpy>=4.1.1",
+    "paho-mqtt>=2.1.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.7.0",
+    "websockets>=12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "httpx>=0.27.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

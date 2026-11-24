@@ -1,0 +1,399 @@
+"""SimPy discrete-event digital twin engine orchestrating physics, MQTT, attacks, and detection."""
+
+from __future__ import annotations
+
+import threading
+from collections import deque
+from dataclasses import asdict
+from typing import Any
+
+import simpy
+
+from src.attacks.sealed_library import SealedAttackEngine, build_public_demo_scenario
+from src.attacks.taxonomy import AttackScenario, GRIDATTACKSIM_TAXONOMY
+from src.config import SETTINGS
+from src.cyber.lateral_movement import CyberKillChainEnv
+from src.detector.anomaly_model import DetectionResult, HybridPhysicsAnomalyDetector
+from src.grid.moldova_feeder import GridSnapshot, MoldovaFeederTwin
+from src.grid.topology_meta import LINES, LINE_BY_BREAKER
+from src.telemetry.bus import TelemetryBus
+from src.telemetry.iec104 import (
+    ControlCommandFrame,
+    IOA_MAP,
+    decode_frames_to_snapshot,
+    encode_snapshot_to_frames,
+)
+
+
+class DigitalTwinEngine:
+    """Thread-safe SimPy digital twin coordinating grid physics, IEC-104/MQTT, attacks, and defense."""
+
+    def __init__(
+        self,
+        seed: int = 42,
+        start_hour: float = 9.0,
+        detector: HybridPhysicsAnomalyDetector | None = None,
+        telemetry_bus: TelemetryBus | None = None,
+    ):
+        self._lock = threading.RLock()
+        self.seed = seed
+        self.start_hour = start_hour
+        self.dt_hours = SETTINGS.sim_dt_minutes / 60.0
+
+        self.feeder = MoldovaFeederTwin(seed=seed, dt_minutes=SETTINGS.sim_dt_minutes)
+        self.attack_engine = SealedAttackEngine(seed=seed + 100)
+        self.detector = detector or HybridPhysicsAnomalyDetector(random_state=seed)
+        if not self.detector.is_fitted:
+            self.detector.fit_clean_baseline()
+        self.bus = telemetry_bus or TelemetryBus()
+        self.cyber = CyberKillChainEnv()
+
+        self.defense_armed: bool = True
+        self.running: bool = True
+        self.tick_interval_sec: float = SETTINGS.live_tick_interval_sec
+
+        self.tick: int = 0
+        self.sim_hour: float = start_hour
+        self._env = simpy.Environment()
+        self._sim_proc = self._env.process(self._clock_process())
+
+        self._pending_commands: list[ControlCommandFrame] = []
+        self._history: deque[dict[str, Any]] = deque(maxlen=120)
+        self._alerts: deque[dict[str, Any]] = deque(maxlen=80)
+        self._blocked_breaker_ttl: dict[str, int] = {}
+        self.blocked_commands_total: int = 0
+        self.estimated_mwh_saved: float = 0.0
+        self.last_state: dict[str, Any] | None = None
+
+    def _clock_process(self):
+        while True:
+            yield self._env.timeout(1)
+
+    def reset(self, start_hour: float | None = None, seed: int | None = None) -> dict[str, Any]:
+        with self._lock:
+            if seed is not None:
+                self.seed = seed
+            if start_hour is not None:
+                self.start_hour = start_hour
+
+            self.feeder.reset(seed=self.seed)
+            self.attack_engine.reset(seed=self.seed + 100)
+            self.detector.reset_runtime_state()
+            self.cyber.reset()
+
+            self.tick = 0
+            self.sim_hour = self.start_hour
+            self._env = simpy.Environment()
+            self._sim_proc = self._env.process(self._clock_process())
+            self._pending_commands.clear()
+            self._history.clear()
+            self._alerts.clear()
+            self._blocked_breaker_ttl.clear()
+            self.blocked_commands_total = 0
+            self.estimated_mwh_saved = 0.0
+            return self.step_once()
+
+    def queue_manual_breaker(
+        self,
+        breaker_id: str,
+        command: str,
+        maintenance_authorized: bool = True,
+        operator_id: str = "scada-operator",
+        source_host: str = "ot-scada-hmi",
+    ) -> None:
+        with self._lock:
+            lmeta = LINE_BY_BREAKER.get(breaker_id)
+            rtu_id = lmeta.rtu_id if lmeta else "RTU-SUB"
+            self._pending_commands.append(
+                ControlCommandFrame(
+                    ioa=IOA_MAP[(breaker_id, "status")],
+                    tick=self.tick + 1,
+                    rtu_id=rtu_id,
+                    breaker_id=breaker_id,
+                    command="CLOSE" if command.upper() == "CLOSE" else "OPEN",
+                    source_host=source_host,
+                    operator_id=operator_id,
+                    maintenance_authorized=maintenance_authorized,
+                    reason="manual_operator_command" if maintenance_authorized else "unverified_manual_trip",
+                )
+            )
+
+    def trigger_demo_attack(self, kind: str) -> AttackScenario | None:
+        with self._lock:
+            if kind == "CLEAR":
+                self.attack_engine.clear_scenarios()
+                self.feeder.overload_multipliers.clear()
+                return None
+            sc = build_public_demo_scenario(kind, self.tick)
+            if sc is not None:
+                self.attack_engine.add_scenario(sc)
+            return sc
+
+    def add_scenario(self, scenario: AttackScenario) -> None:
+        with self._lock:
+            self.attack_engine.add_scenario(scenario)
+
+    def restore_all_breakers(self) -> dict[str, Any]:
+        """Restore all circuit breakers to their nominal normally-closed/open states."""
+        with self._lock:
+            self.attack_engine.clear_scenarios()
+            self.feeder.overload_multipliers.clear()
+            for line in LINES:
+                self.feeder.set_breaker(line.breaker_id, line.normally_closed)
+            self._blocked_breaker_ttl.clear()
+            return self.step_once()
+
+    def step_once(self) -> dict[str, Any]:
+        with self._lock:
+            self.tick += 1
+            self.sim_hour = (self.start_hour + self.tick * self.dt_hours) % 24.0
+            self._env.run(until=self._env.now + 1)
+
+            # 1. Step optional CyberBattleSim lateral-movement stage
+            cyber_payload = self.cyber.step(self.tick)
+            if cyber_payload is not None:
+                self.attack_engine.add_scenario(cyber_payload)
+
+            # 2. Apply physical overload fault if a benign overload contingency is active
+            ov = self.attack_engine.get_physical_overload(self.tick)
+            self.feeder.overload_multipliers.clear()
+            if ov is not None:
+                self.feeder.set_overload_fault(ov[0], ov[1])
+
+            # 3. Solve physical grid truth & add sensor noise
+            truth, scheduled = self.feeder.step(tick=self.tick, sim_hour=self.sim_hour)
+            noisy = self.feeder.add_sensor_noise(truth)
+
+            # 4. Encode clean telemetry as IEC-104 JSON frames
+            clean_me, clean_sp = encode_snapshot_to_frames(noisy)
+
+            # Record clean baseline ticks before any cyber mutation for replay capability
+            any_cyber_active = any(
+                sc.is_cyber_attack and sc.is_active(self.tick)
+                for sc in self.attack_engine.scenarios
+            )
+            if not any_cyber_active:
+                self.attack_engine.record_clean_tick(clean_me, clean_sp)
+
+            # 5. Apply wire attacks (FDI / Replay / Rogue C_SC_NA_1)
+            wire = self.attack_engine.apply(self.tick, clean_me, clean_sp)
+            all_commands = list(self._pending_commands) + list(wire.commands)
+            self._pending_commands.clear()
+
+            # 6. Publish IEC-104 frames onto MQTT / in-process bus
+            self._publish_frames(wire, all_commands)
+
+            # 7. Reconstruct observed telemetry strictly from wire frames & run detector
+            obs_snapshot = decode_frames_to_snapshot(noisy, wire.me_frames, wire.sp_frames)
+            detection: DetectionResult = self.detector.detect(
+                obs=obs_snapshot,
+                commands=all_commands,
+                defense_armed=self.defense_armed,
+            )
+
+            # 8. Actuate allowed breaker commands on physical pandapower grid
+            topology_changed = False
+            for idx, cmd in enumerate(all_commands):
+                dec = detection.command_decisions[idx]
+                if dec.decision == "ALLOW":
+                    want_closed = cmd.command == "CLOSE"
+                    if self.feeder.get_breaker_states().get(cmd.breaker_id) != want_closed:
+                        self.feeder.set_breaker(cmd.breaker_id, want_closed)
+                        topology_changed = True
+                else:
+                    self.blocked_commands_total += 1
+                    self._blocked_breaker_ttl[cmd.breaker_id] = 6
+                    lmeta = LINE_BY_BREAKER.get(cmd.breaker_id)
+                    if lmeta is not None:
+                        lm_obs = truth.lines.get(lmeta.line_id)
+                        if lm_obs is not None:
+                            self.estimated_mwh_saved += max(0.0, lm_obs.p_from_mw) * (12.0 * self.dt_hours)
+
+            for cb_id in list(self._blocked_breaker_ttl.keys()):
+                self._blocked_breaker_ttl[cb_id] -= 1
+                if self._blocked_breaker_ttl[cb_id] <= 0:
+                    del self._blocked_breaker_ttl[cb_id]
+
+            if topology_changed:
+                truth = self.feeder.solve_current(
+                    tick=self.tick,
+                    sim_hour=self.sim_hour,
+                    scheduled=scheduled,
+                    accumulate_shed=False,
+                )
+
+            self.feeder.finalize_tick_shed(truth)
+
+            # 9. Record history & alerts BEFORE serializing so current tick is immediately present
+            self._history.append({
+                "tick": self.tick,
+                "sim_hour": round(self.sim_hour, 2),
+                "total_demand_mw": round(truth.total_demand_mw, 3),
+                "total_served_mw": round(truth.total_served_mw, 3),
+                "unsupplied_mw": round(truth.unsupplied_mw, 3),
+                "pv_gen_mw": round(truth.pv_gen_mw, 3),
+                "chi2_stat": detection.chi2_stat,
+                "max_z_score": detection.max_z_score,
+                "ml_anomaly_score": detection.ml_anomaly_score,
+                "ml_threshold": round(self.detector.ml_threshold, 4),
+                "replay_score": detection.replay_score,
+                "is_alert": detection.is_alert,
+            })
+
+            if detection.is_alert:
+                self._alerts.appendleft({
+                    "tick": self.tick,
+                    "sim_hour": round(self.sim_hour, 2),
+                    "severity": detection.severity,
+                    "predicted_attack": detection.predicted_attack.value,
+                    "ground_truth_attack": wire.active_attack_type.value,
+                    "confidence": round(detection.confidence, 2),
+                    "physics_score": detection.physics_score,
+                    "chi2_stat": detection.chi2_stat,
+                    "affected_assets": detection.affected_assets,
+                    "evidence": detection.evidence,
+                    "blocked_commands": [
+                        asdict(d) for d in detection.command_decisions if d.decision == "BLOCK"
+                    ],
+                })
+
+            state = self._serialize_state(truth, obs_snapshot, wire, detection, all_commands)
+            self.last_state = state
+            return state
+
+    def _publish_frames(self, wire: Any, commands: list[ControlCommandFrame]) -> None:
+        for sp in wire.sp_frames:
+            payload = sp.model_dump()
+            if sp.ioa in wire.replayed_ioas:
+                payload["wire_tag"] = "REPLAYED"
+            self.bus.publish(f"status/{sp.rtu_id}/{sp.breaker_id}", payload)
+
+        for me in wire.me_frames:
+            if me.metric in ("vm_pu", "p_from_mw", "i_from_ka", "p_mw"):
+                payload = me.model_dump()
+                if me.ioa in wire.tampered_ioas:
+                    payload["wire_tag"] = "FDI_TAMPERED"
+                elif me.ioa in wire.replayed_ioas:
+                    payload["wire_tag"] = "REPLAYED"
+                self.bus.publish(f"telemetry/{me.rtu_id}/{me.asset_id}/{me.metric}", payload)
+
+        for cmd in commands:
+            self.bus.publish(f"command/{cmd.rtu_id}/{cmd.breaker_id}", cmd.model_dump())
+
+    def _serialize_state(
+        self,
+        truth: GridSnapshot,
+        obs: GridSnapshot,
+        wire: Any,
+        detection: DetectionResult,
+        commands: list[ControlCommandFrame],
+    ) -> dict[str, Any]:
+        buses_payload = {}
+        for bid, tbm in truth.buses.items():
+            obm = obs.buses[bid]
+            buses_payload[bid] = {
+                "bus_id": bid,
+                "rtu_id": tbm.rtu_id,
+                "energized": tbm.energized,
+                "true_vm_pu": round(tbm.vm_pu, 4),
+                "true_vm_kv": round(tbm.vm_kv, 3),
+                "true_p_load_mw": round(tbm.p_load_mw, 3),
+                "true_p_gen_mw": round(tbm.p_gen_mw, 3),
+                "obs_vm_pu": round(obm.vm_pu, 4),
+                "obs_p_load_mw": round(obm.p_load_mw, 3),
+                "obs_p_gen_mw": round(obm.p_gen_mw, 3),
+            }
+
+        lines_payload = {}
+        for lid, tlm in truth.lines.items():
+            olm = obs.lines[lid]
+            lines_payload[lid] = {
+                "line_id": lid,
+                "breaker_id": tlm.breaker_id,
+                "rtu_id": tlm.rtu_id,
+                "from_bus": tlm.from_bus,
+                "to_bus": tlm.to_bus,
+                "true_closed": tlm.closed,
+                "obs_closed": obs.breakers.get(tlm.breaker_id, olm.closed),
+                "blocked_recently": tlm.breaker_id in self._blocked_breaker_ttl,
+                "true_p_from_mw": round(tlm.p_from_mw, 3),
+                "true_q_from_mvar": round(tlm.q_from_mvar, 3),
+                "true_i_from_ka": round(tlm.i_from_ka, 4),
+                "true_loading_percent": round(tlm.loading_percent, 1),
+                "obs_p_from_mw": round(olm.p_from_mw, 3),
+                "obs_q_from_mvar": round(olm.q_from_mvar, 3),
+                "obs_i_from_ka": round(olm.i_from_ka, 4),
+                "obs_loading_percent": round(olm.loading_percent, 1),
+            }
+
+        active_scenarios = [
+            {
+                "scenario_id": sc.scenario_id,
+                "name": sc.name,
+                "attack_type": sc.attack_type.value,
+                "remaining_ticks": (sc.start_tick + sc.duration_ticks) - self.tick,
+                "taxonomy": GRIDATTACKSIM_TAXONOMY[sc.attack_type],
+            }
+            for sc in self.attack_engine.scenarios
+            if sc.is_active(self.tick)
+        ]
+
+        return {
+            "tick": self.tick,
+            "sim_hour": round(self.sim_hour, 2),
+            "sim_time_str": f"{int(self.sim_hour):02d}:{int((self.sim_hour % 1) * 60):02d}",
+            "running": self.running,
+            "defense_armed": self.defense_armed,
+            "speed_hz": round(1.0 / max(0.25, self.tick_interval_sec), 2),
+            "mqtt_mode": self.bus.mode,
+            "mqtt_published_count": self.bus.published_count,
+            "kpis": {
+                "total_demand_mw": round(truth.total_demand_mw, 3),
+                "total_served_mw": round(truth.total_served_mw, 3),
+                "unsupplied_mw": round(truth.unsupplied_mw, 3),
+                "pv_gen_mw": round(truth.pv_gen_mw, 3),
+                "trafo_p_mw": round(truth.trafo_total_p_mw, 3),
+                "obs_trafo_p_mw": round(obs.trafo_total_p_mw, 3),
+                "cumulative_mwh_shed": round(truth.cumulative_mwh_shed, 4),
+                "estimated_mwh_saved": round(self.estimated_mwh_saved, 4),
+                "blocked_commands_total": self.blocked_commands_total,
+            },
+            "buses": buses_payload,
+            "lines": lines_payload,
+            "detection": {
+                "is_alert": detection.is_alert,
+                "severity": detection.severity,
+                "confidence": round(detection.confidence, 3),
+                "predicted_attack": detection.predicted_attack.value,
+                "ground_truth_attack": wire.active_attack_type.value,
+                "physics_score": detection.physics_score,
+                "ml_anomaly_score": detection.ml_anomaly_score,
+                "ml_threshold": round(self.detector.ml_threshold, 4),
+                "chi2_stat": detection.chi2_stat,
+                "max_z_score": detection.max_z_score,
+                "max_kcl_mw": detection.max_kcl_mw,
+                "replay_score": detection.replay_score,
+                "topology_mismatch_count": detection.topology_mismatch_count,
+                "affected_assets": detection.affected_assets,
+                "evidence": detection.evidence,
+                "command_decisions": [asdict(d) for d in detection.command_decisions],
+                "bus_kcl_mw": detection.bus_kcl_mw,
+                "line_max_z": detection.line_max_z,
+            },
+            "active_scenarios": active_scenarios,
+            "recent_commands": [c.model_dump() for c in commands],
+            "recent_frames": self.bus.recent_frames(45),
+            "cyber": self.cyber.to_dict(),
+            "history": list(self._history),
+            "alerts": list(self._alerts)[:25],
+        }
+
+    def get_full_state(self) -> dict[str, Any]:
+        with self._lock:
+            if self.last_state is None:
+                return self.step_once()
+            self.last_state["running"] = self.running
+            self.last_state["defense_armed"] = self.defense_armed
+            self.last_state["speed_hz"] = round(1.0 / max(0.25, self.tick_interval_sec), 2)
+            self.last_state["cyber"] = self.cyber.to_dict()
+            return self.last_state
