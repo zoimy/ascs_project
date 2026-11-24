@@ -1,10 +1,48 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  :root {
+    --bg-canvas: #f3f4f6;
+    --bg-rail: #fafafa;
+    --bg-header: #ffffff;
+    --bg-card: #ffffff;
+    --bg-inset: #f7f8fa;
+    --bg-pill: #f3f4f6;
+    --bg-pill-active: #ffffff;
+    --border-subtle: #e5e7eb;
+    --border-strong: #d1d5db;
+    --ink-1: #111827;
+    --ink-2: #4b5563;
+    --ink-3: #6b7280;
+    --accent-forest: #166534;
+    --accent-forest-deep: #14532d;
+    --accent-emerald: #15803d;
+  }
+
+  html.dark {
+    --bg-canvas: #09090b;
+    --bg-rail: #0b0c0f;
+    --bg-header: #0b0c0f;
+    --bg-card: #111215;
+    --bg-inset: #0c0d10;
+    --bg-pill: #141519;
+    --bg-pill-active: #22252e;
+    --border-subtle: #22242a;
+    --border-strong: #323642;
+    --ink-1: #f4f4f5;
+    --ink-2: #a1a1aa;
+    --ink-3: #71717a;
+    --accent-forest: #10b981;
+    --accent-forest-deep: #059669;
+    --accent-emerald: #10b981;
+  }
+
   body {
     font-family: "Plus Jakarta Sans", Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: var(--bg-canvas);
+    color: var(--ink-1);
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   code,
@@ -15,42 +53,56 @@
 }
 
 .soc-card {
-  background-color: #111215;
-  border: 1px solid #22242a;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
-  border-radius: 12px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  border-radius: 16px;
+}
+
+.soc-card-forest {
+  background: linear-gradient(145deg, #1b6f3e 0%, #14532d 62%, #0e3b21 100%);
+  border: 1px solid rgba(20, 83, 45, 0.45);
+  box-shadow: 0 6px 18px rgba(20, 83, 45, 0.16);
+  color: #ffffff;
+  border-radius: 16px;
+}
+
+.soc-card-dark-forest {
+  background: linear-gradient(145deg, #0d2e1b 0%, #07190f 100%);
+  border: 1px solid rgba(22, 101, 52, 0.35);
+  color: #ffffff;
+  border-radius: 16px;
 }
 
 .soc-card-inner {
-  background-color: #0c0d10;
-  border: 1px solid #1d1f26;
-  border-radius: 10px;
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
 }
 
 .soc-pill {
-  background-color: #141519;
-  border: 1px solid #272932;
+  background-color: var(--bg-pill);
+  border: 1px solid var(--border-subtle);
 }
 
-.soc-btn-primary {
-  background-color: rgba(59, 130, 246, 0.14);
-  border: 1px solid rgba(59, 130, 246, 0.4);
-  color: #93c5fd;
+.soc-btn-forest {
+  background: linear-gradient(180deg, #166534 0%, #14532d 100%);
+  border: 1px solid #14532d;
+  color: #ffffff;
 }
 
-.soc-btn-primary:hover {
-  background-color: rgba(59, 130, 246, 0.22);
-  border-color: rgba(59, 130, 246, 0.58);
+.soc-btn-forest:hover {
+  background: linear-gradient(180deg, #15803d 0%, #166534 100%);
 }
 
-.soc-btn-emerald {
-  background-color: rgba(16, 185, 129, 0.12);
-  border: 1px solid rgba(16, 185, 129, 0.38);
-  color: #6ee7b7;
+.soc-btn-outline {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-1);
 }
 
-.soc-btn-emerald:hover {
-  background-color: rgba(16, 185, 129, 0.2);
+.soc-btn-outline:hover {
+  background-color: var(--bg-inset);
 }
 
 @keyframes flowDash {
@@ -69,12 +121,9 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0c0d10;
+  background: var(--bg-inset);
 }
 ::-webkit-scrollbar-thumb {
-  background: #272932;
+  background: var(--border-strong);
   border-radius: 9999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #3f4250;
 }

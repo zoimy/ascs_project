@@ -34,11 +34,29 @@ const TAB_TITLES: Record<TabId, { title: string; subtitle: string }> = {
 
 export function App() {
   const [tab, setTab] = useState<TabId>("scada");
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      return localStorage.getItem("scada-theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
   const [topology, setTopology] = useState<TopologyData | null>(null);
   const [state, setState] = useState<TwinState | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [benchmark, setBenchmark] = useState<BenchmarkReport | null>(null);
   const [benchmarkRunning, setBenchmarkRunning] = useState(false);
+
+  const isDark = theme === "dark";
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", isDark);
+    try {
+      localStorage.setItem("scada-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme, isDark]);
 
   useEffect(() => {
     fetch("/api/topology")
@@ -189,11 +207,11 @@ export function App() {
   ];
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-[#09090b]">
-      {/* Left Vertical Carbon Icon Rail */}
-      <aside className="lg:w-16 shrink-0 border-b lg:border-b-0 lg:border-r border-[#1c1e24] bg-[#0b0c0f] px-3 py-2.5 lg:py-4 flex lg:flex-col items-center justify-between gap-4 z-30">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-[var(--bg-canvas)] text-[var(--ink-1)]">
+      {/* Donezo-Style Clean Left Vertical Icon Rail */}
+      <aside className="lg:w-16 shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3 py-2.5 lg:py-4 flex lg:flex-col items-center justify-between gap-4 z-30">
         <div
-          className="h-9 w-9 rounded-lg bg-[#16181e] border border-[#272a34] flex items-center justify-center shrink-0"
+          className="h-9 w-9 rounded-full bg-emerald-800 dark:bg-[#16181e] border border-emerald-900/30 dark:border-[#272a34] flex items-center justify-center shrink-0 shadow-xs"
           title="Catch the False Breaker"
         >
           <div className="grid grid-cols-3 gap-0.5">
@@ -201,7 +219,7 @@ export function App() {
               <span
                 key={idx}
                 className={`h-1.5 w-1.5 rounded-[1px] ${
-                  idx % 2 === 0 ? "bg-zinc-200" : "bg-blue-500/70"
+                  idx % 2 === 0 ? "bg-white" : "bg-emerald-300/80"
                 }`}
               />
             ))}
@@ -217,21 +235,21 @@ export function App() {
                 key={item.id}
                 onClick={() => setTab(item.id)}
                 title={item.label}
-                className={`relative h-10 w-10 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                className={`relative h-10 w-10 rounded-xl flex items-center justify-center transition cursor-pointer ${
                   active
-                    ? "bg-[#1a1d24] border border-[#323642] text-zinc-100"
-                    : "text-zinc-500 hover:text-zinc-200 hover:bg-[#14161b] border border-transparent"
+                    ? "bg-emerald-800/10 dark:bg-[#1a1d24] border border-emerald-800/25 dark:border-[#323642] text-emerald-800 dark:text-zinc-100"
+                    : "text-[var(--ink-3)] hover:text-[var(--ink-1)] hover:bg-black/[0.04] dark:hover:bg-white/[0.04] border border-transparent"
                 }`}
               >
                 {active && (
-                  <span className="hidden lg:block absolute -left-3 top-2 bottom-2 w-0.5 rounded-r bg-blue-500" />
+                  <span className="hidden lg:block absolute -left-3 top-2 bottom-2 w-1 rounded-r bg-emerald-700 dark:bg-emerald-500" />
                 )}
                 <Icon className="h-[18px] w-[18px]" />
                 {item.pulse && (
                   <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500" />
                 )}
                 {item.badge !== undefined && item.badge > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-red-500 text-white text-[9px] font-mono font-bold flex items-center justify-center">
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-emerald-800 dark:bg-red-500 text-white text-[9px] font-mono font-bold flex items-center justify-center">
                     {item.badge > 99 ? "99+" : item.badge}
                   </span>
                 )}
@@ -244,10 +262,10 @@ export function App() {
           <button
             onClick={() => handleControl("set_defense", { defense_armed: !armed })}
             title={armed ? "Defense Armed (click to bypass)" : "Defense Bypassed (click to arm)"}
-            className={`h-9 w-9 rounded-lg flex items-center justify-center border cursor-pointer transition ${
+            className={`h-9 w-9 rounded-xl flex items-center justify-center border cursor-pointer transition ${
               armed
-                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400"
-                : "border-red-500/40 bg-red-500/12 text-red-400"
+                ? "border-emerald-700/30 bg-emerald-700/10 text-emerald-700 dark:text-emerald-400"
+                : "border-red-600/35 bg-red-600/10 text-red-600 dark:text-red-400"
             }`}
           >
             {armed ? <ShieldCheck className="h-4 w-4" /> : <ShieldAlert className="h-4 w-4" />}
@@ -255,7 +273,7 @@ export function App() {
           <button
             onClick={() => handleControl("restore_breakers")}
             title="Restore all breakers"
-            className="h-9 w-9 rounded-lg flex items-center justify-center border border-[#23262f] bg-[#141519] text-zinc-400 hover:text-zinc-200 cursor-pointer transition"
+            className="h-9 w-9 rounded-xl flex items-center justify-center border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-3)] hover:text-[var(--ink-1)] cursor-pointer transition"
           >
             <Wrench className="h-4 w-4" />
           </button>
@@ -264,17 +282,23 @@ export function App() {
 
       {/* Main Operations Workspace */}
       <div className="flex-1 flex flex-col min-w-0">
-        <HeaderBar state={state} wsConnected={wsConnected} onControl={handleControl} />
+        <HeaderBar
+          state={state}
+          wsConnected={wsConnected}
+          isDark={isDark}
+          onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+          onControl={handleControl}
+        />
 
         {/* Page Title Row */}
         <div className="px-4 lg:px-6 pt-4 pb-3 flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="text-xl lg:text-2xl font-semibold tracking-tight text-zinc-100">
+            <h1 className="text-xl lg:text-2xl font-bold tracking-tight text-[var(--ink-1)]">
               {TAB_TITLES[tab].title}
             </h1>
-            <p className="text-xs text-zinc-400 mt-0.5">{TAB_TITLES[tab].subtitle}</p>
+            <p className="text-xs text-[var(--ink-3)] mt-0.5">{TAB_TITLES[tab].subtitle}</p>
           </div>
-          <div className="text-[11px] font-mono text-zinc-500">
+          <div className="text-[11px] font-mono text-[var(--ink-3)]">
             Catch the False Breaker · Synthetic Moldova-like Testbed
           </div>
         </div>
@@ -283,17 +307,17 @@ export function App() {
           {tab === "scada" && (
             <>
               {(det?.is_alert || blockedNow.length > 0) && (
-                <div className="rounded-lg border border-red-500/35 bg-red-500/[0.08] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 text-red-200">
-                    <ShieldAlert className="h-4 w-4 text-red-400 shrink-0" />
+                <div className="rounded-xl border border-red-500/35 bg-red-500/[0.08] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-red-700 dark:text-red-200">
+                    <ShieldAlert className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0" />
                     <span className="font-semibold font-mono">{det?.predicted_attack}</span>
-                    <span className="text-red-200/80">
+                    <span className="opacity-85">
                       — {det?.evidence[0] ?? "Physical state-estimation invariant violated"}
                     </span>
                   </div>
                   <button
                     onClick={() => setTab("forensics")}
-                    className="text-blue-400 hover:text-blue-300 font-medium cursor-pointer"
+                    className="text-emerald-800 dark:text-emerald-400 hover:underline font-semibold cursor-pointer"
                   >
                     Open Forensics →
                   </button>
@@ -302,80 +326,87 @@ export function App() {
 
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
                 <div className="xl:col-span-3">
-                  <GridHealthPanel state={state} />
+                  <GridHealthPanel state={state} isDark={isDark} />
                 </div>
 
                 <div className="xl:col-span-6 space-y-4">
                   <SingleLineDiagram
                     topology={topology}
                     state={state}
+                    isDark={isDark}
                     onBreakerCommand={handleBreakerCommand}
                   />
 
-                  {/* Clean 4-Column KPI Strip */}
+                  {/* Donezo-Inspired 4-Column KPI Row (Featured Forest Emerald Hero Card + 3 Clean White Cards) */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div className="soc-card p-3.5">
-                      <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
-                        <span className="h-2 w-2 rounded-sm bg-emerald-500" /> Load Served
+                    <div className="soc-card-forest p-4">
+                      <div className="flex items-center justify-between text-[11px] text-emerald-100/90 font-medium">
+                        <span>Load Served</span>
+                        <span className="h-2 w-2 rounded-full bg-emerald-300" />
                       </div>
-                      <div className="text-2xl font-medium text-zinc-100 mt-1.5 tabular-nums">
+                      <div className="text-2xl font-bold text-white mt-1.5 tabular-nums">
                         {kpis ? kpis.total_served_mw.toFixed(1) : "--"}
-                        <span className="text-xs text-zinc-500 ml-1">MW</span>
+                        <span className="text-xs text-emerald-100/75 font-medium ml-1">MW</span>
                       </div>
-                      <div className="text-[10px] text-zinc-500 mt-0.5">
-                        Solar PV +{kpis ? kpis.pv_gen_mw.toFixed(2) : "0.00"} MW
+                      <div className="text-[10px] text-emerald-100/80 mt-1 font-mono">
+                        PV +{kpis ? kpis.pv_gen_mw.toFixed(2) : "0.00"} MW
                       </div>
                     </div>
 
-                    <div className="soc-card p-3.5">
-                      <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
-                        <span className="h-2 w-2 rounded-sm bg-red-500" /> Energy Shed
+                    <div className="soc-card p-4">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)] font-medium">
+                        <span>Energy Shed</span>
+                        <span className="h-2 w-2 rounded-full bg-red-500" />
                       </div>
                       <div
-                        className={`text-2xl font-medium mt-1.5 tabular-nums ${
-                          (kpis?.cumulative_mwh_shed ?? 0) > 0.01 ? "text-red-400" : "text-zinc-100"
+                        className={`text-2xl font-bold mt-1.5 tabular-nums ${
+                          (kpis?.cumulative_mwh_shed ?? 0) > 0.01
+                            ? "text-red-600 dark:text-red-400"
+                            : "text-[var(--ink-1)]"
                         }`}
                       >
                         {kpis ? kpis.cumulative_mwh_shed.toFixed(2) : "0.00"}
-                        <span className="text-xs text-zinc-500 ml-1">MWh</span>
+                        <span className="text-xs text-[var(--ink-3)] font-medium ml-1">MWh</span>
                       </div>
-                      <div className="text-[10px] text-zinc-500 mt-0.5">
+                      <div className="text-[10px] text-[var(--ink-3)] mt-1 font-mono">
                         Now {kpis ? kpis.unsupplied_mw.toFixed(2) : "0.00"} MW lost
                       </div>
                     </div>
 
-                    <div className="soc-card p-3.5">
-                      <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
-                        <span className="h-2 w-2 rounded-sm bg-blue-500" /> Energy Saved
+                    <div className="soc-card p-4">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)] font-medium">
+                        <span>Energy Saved</span>
+                        <span className="h-2 w-2 rounded-full bg-emerald-600" />
                       </div>
-                      <div className="text-2xl font-medium text-emerald-400 mt-1.5 tabular-nums">
+                      <div className="text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1.5 tabular-nums">
                         {kpis ? kpis.estimated_mwh_saved.toFixed(1) : "0.0"}
-                        <span className="text-xs text-zinc-500 ml-1">MWh</span>
+                        <span className="text-xs text-[var(--ink-3)] font-medium ml-1">MWh</span>
                       </div>
-                      <div className="text-[10px] text-zinc-500 mt-0.5">
-                        {kpis?.blocked_commands_total ?? 0} rogue trips blocked
+                      <div className="text-[10px] text-[var(--ink-3)] mt-1 font-mono">
+                        {kpis?.blocked_commands_total ?? 0} trips blocked
                       </div>
                     </div>
 
-                    <div className="soc-card p-3.5">
-                      <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
-                        <span className="h-2 w-2 rounded-sm bg-amber-500" /> Max Residual
+                    <div className="soc-card p-4">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)] font-medium">
+                        <span>Max Residual</span>
+                        <span className="h-2 w-2 rounded-full bg-amber-500" />
                       </div>
-                      <div className="text-2xl font-medium text-zinc-100 mt-1.5 tabular-nums">
+                      <div className="text-2xl font-bold text-[var(--ink-1)] mt-1.5 tabular-nums">
                         {det ? det.max_z_score.toFixed(2) : "0.00"}
-                        <span className="text-xs text-zinc-500 ml-1">σ</span>
+                        <span className="text-xs text-[var(--ink-3)] font-medium ml-1">σ</span>
                       </div>
-                      <div className="text-[10px] text-zinc-500 mt-0.5">
+                      <div className="text-[10px] text-[var(--ink-3)] mt-1 font-mono">
                         KCL {det ? det.max_kcl_mw.toFixed(3) : "0.000"} MW
                       </div>
                     </div>
                   </div>
 
-                  <TelemetryCharts state={state} topology={topology} />
+                  <TelemetryCharts state={state} topology={topology} isDark={isDark} />
                 </div>
 
                 <div className="xl:col-span-3">
-                  <AttackControlPanel state={state} onTrigger={handleTriggerAttack} />
+                  <AttackControlPanel state={state} isDark={isDark} onTrigger={handleTriggerAttack} />
                 </div>
               </div>
             </>
@@ -384,6 +415,7 @@ export function App() {
           {tab === "cyber" && (
             <CyberKillChainView
               state={state}
+              isDark={isDark}
               onCyberAction={handleCyberAction}
               onJumpToScada={() => setTab("scada")}
             />
@@ -393,6 +425,7 @@ export function App() {
             <BenchmarkView
               report={benchmark}
               running={benchmarkRunning}
+              isDark={isDark}
               onRunBenchmark={handleRunBenchmark}
             />
           )}
@@ -405,7 +438,7 @@ export function App() {
           )}
         </main>
 
-        <footer className="border-t border-[#1c1e24] px-4 lg:px-6 py-2.5 text-[11px] text-zinc-500">
+        <footer className="border-t border-[var(--border-subtle)] px-4 lg:px-6 py-2.5 text-[11px] text-[var(--ink-3)]">
           <div className="max-w-[1640px] mx-auto flex flex-wrap items-center justify-between gap-2">
             <span>
               {topology?.disclaimer ??

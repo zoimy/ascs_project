@@ -2,9 +2,10 @@ import type { TwinState } from "../types";
 
 interface GridHealthPanelProps {
   state: TwinState | null;
+  isDark: boolean;
 }
 
-export function GridHealthPanel({ state }: GridHealthPanelProps) {
+export function GridHealthPanel({ state, isDark }: GridHealthPanelProps) {
   const det = state?.detection;
   const kpis = state?.kpis;
   const armed = state?.defense_armed ?? true;
@@ -20,9 +21,16 @@ export function GridHealthPanel({ state }: GridHealthPanelProps) {
 
   const scoreLabel =
     score >= 90 ? "Optimal" : score >= 70 ? "Guarded" : score >= 45 ? "Degraded" : "Critical";
-  const arcColor = score >= 85 ? "#10b981" : score >= 65 ? "#f59e0b" : "#ef4444";
+  const arcColor =
+    score >= 85
+      ? isDark
+        ? "#10b981"
+        : "#15803d"
+      : score >= 65
+      ? "#d97706"
+      : "#dc2626";
 
-  const radius = 76;
+  const radius = 74;
   const circumference = Math.PI * radius;
   const dashOffset = circumference * (1 - score / 100);
   const angleRad = Math.PI * (1 - score / 100);
@@ -43,29 +51,35 @@ export function GridHealthPanel({ state }: GridHealthPanelProps) {
 
   return (
     <div className="space-y-4">
-      {/* Top Card: Crisp Grid Integrity Score Gauge */}
-      <div className="soc-card p-4">
+      {/* Top Card: Donezo-inspired Semicircular Grid Integrity Gauge */}
+      <div className="soc-card p-5">
         <div className="flex items-center justify-between mb-1">
-          <h3 className="text-[13px] font-medium text-zinc-200">Grid Integrity Score</h3>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-[#181a20] border border-[#272932] text-zinc-400">
+          <h3 className="text-[14px] font-semibold text-[var(--ink-1)]">Grid Integrity</h3>
+          <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-700/10 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-medium">
             LIVE
           </span>
         </div>
 
-        <div className="flex flex-col items-center my-1">
-          <svg viewBox="0 0 200 108" className="w-48 h-auto overflow-visible">
+        <div className="flex flex-col items-center my-2">
+          <svg viewBox="0 0 200 108" className="w-52 h-auto overflow-visible">
+            <defs>
+              <pattern id="gaugeHatch" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+                <line x1="0" y1="0" x2="0" y2="6" stroke={isDark ? "#272932" : "#d1d5db"} strokeWidth="2.5" />
+              </pattern>
+            </defs>
+            {/* Hatched Pending Track (echoing Donezo Project Progress) */}
             <path
-              d="M 24 92 A 76 76 0 0 1 176 92"
+              d="M 26 92 A 74 74 0 0 1 174 92"
               fill="none"
-              stroke="#1e2027"
-              strokeWidth="9"
+              stroke="url(#gaugeHatch)"
+              strokeWidth="14"
               strokeLinecap="round"
             />
             <path
-              d="M 24 92 A 76 76 0 0 1 176 92"
+              d="M 26 92 A 74 74 0 0 1 174 92"
               fill="none"
               stroke={arcColor}
-              strokeWidth="9"
+              strokeWidth="14"
               strokeLinecap="round"
               strokeDasharray={circumference}
               strokeDashoffset={dashOffset}
@@ -74,10 +88,10 @@ export function GridHealthPanel({ state }: GridHealthPanelProps) {
             <circle
               cx={dotX}
               cy={dotY}
-              r="4.5"
-              fill="#111215"
+              r="5"
+              fill={isDark ? "#111215" : "#ffffff"}
               stroke={arcColor}
-              strokeWidth="2.2"
+              strokeWidth="2.5"
               className="transition-all duration-500"
             />
 
@@ -85,60 +99,72 @@ export function GridHealthPanel({ state }: GridHealthPanelProps) {
               x="100"
               y="74"
               textAnchor="middle"
-              fill="#f4f4f5"
-              fontSize="26"
-              fontWeight="500"
+              fill={isDark ? "#f4f4f5" : "#111827"}
+              fontSize="28"
+              fontWeight="700"
               fontFamily="Plus Jakarta Sans, sans-serif"
             >
               {score}
-              <tspan fontSize="12" fill="#71717a" dx="2">
-                /100
+              <tspan fontSize="12" fill={isDark ? "#71717a" : "#6b7280"} fontWeight="500" dx="2">
+                %
               </tspan>
             </text>
             <text
               x="100"
-              y="92"
+              y="93"
               textAnchor="middle"
               fill={arcColor}
-              fontSize="11"
-              fontWeight="500"
+              fontSize="11.5"
+              fontWeight="600"
             >
               {scoreLabel}
             </text>
           </svg>
         </div>
 
-        <div className="divide-y divide-[#1d1f26] text-xs mt-1">
+        <div className="divide-y divide-[var(--border-subtle)] text-xs mt-1">
           <div className="py-2 flex items-center justify-between">
-            <span className="text-zinc-400">Served Load</span>
-            <span className="font-mono text-zinc-100">
+            <span className="text-[var(--ink-2)]">Served Load</span>
+            <span className="font-mono font-medium text-[var(--ink-1)]">
               {kpis ? kpis.total_served_mw.toFixed(2) : "--"} MW
             </span>
           </div>
           <div className="py-2 flex items-center justify-between">
-            <span className="text-zinc-400">Cumulative Shed</span>
+            <span className="text-[var(--ink-2)]">Cumulative Shed</span>
             <span
-              className={`font-mono ${
-                (kpis?.cumulative_mwh_shed ?? 0) > 0.01 ? "text-red-400" : "text-zinc-100"
+              className={`font-mono font-medium ${
+                (kpis?.cumulative_mwh_shed ?? 0) > 0.01
+                  ? "text-red-600 dark:text-red-400"
+                  : "text-[var(--ink-1)]"
               }`}
             >
               {kpis ? kpis.cumulative_mwh_shed.toFixed(2) : "0.00"} MWh
             </span>
           </div>
           <div className="py-2 flex items-center justify-between">
-            <span className="text-zinc-400">Rogue Trips Blocked</span>
-            <span className="font-mono text-zinc-100">{kpis?.blocked_commands_total ?? 0}</span>
+            <span className="text-[var(--ink-2)]">Rogue Trips Blocked</span>
+            <span className="font-mono font-medium text-[var(--ink-1)]">
+              {kpis?.blocked_commands_total ?? 0}
+            </span>
           </div>
           <div className="py-2 flex items-center justify-between">
-            <span className="text-zinc-400">Physics Guard</span>
+            <span className="text-[var(--ink-2)]">Physics Guard</span>
             <span
-              className={`flex items-center gap-1.5 font-medium ${
-                !armed ? "text-red-400" : det?.is_alert ? "text-amber-400" : "text-emerald-400"
+              className={`flex items-center gap-1.5 font-semibold ${
+                !armed
+                  ? "text-red-600 dark:text-red-400"
+                  : det?.is_alert
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-emerald-700 dark:text-emerald-400"
               }`}
             >
               <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  !armed ? "bg-red-500" : det?.is_alert ? "bg-amber-400" : "bg-emerald-500"
+                className={`h-2 w-2 rounded-full ${
+                  !armed
+                    ? "bg-red-500"
+                    : det?.is_alert
+                    ? "bg-amber-500"
+                    : "bg-emerald-600 dark:bg-emerald-500"
                 }`}
               />
               {!armed ? "Bypassed" : det?.is_alert ? "Intercepting" : "Operational"}
@@ -147,27 +173,37 @@ export function GridHealthPanel({ state }: GridHealthPanelProps) {
         </div>
       </div>
 
-      {/* Bottom Card: Physics Investigation & Clean Residual Attribution */}
-      <div className="soc-card p-4">
+      {/* Bottom Card: Physics Investigation */}
+      <div className="soc-card p-5">
         <div className="flex items-center justify-between mb-2.5">
-          <h3 className="text-[13px] font-medium text-zinc-200">Physics Investigation</h3>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-[#181a20] border border-[#272932] text-zinc-400">
+          <h3 className="text-[14px] font-semibold text-[var(--ink-1)]">Physics Investigation</h3>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full soc-pill text-[var(--ink-2)]">
             WLS + IF
           </span>
         </div>
 
         <div
           className={`soc-card-inner p-3 text-[11px] leading-relaxed mb-4 ${
-            det?.is_alert ? "border-red-500/35 text-red-200" : "text-zinc-300"
+            det?.is_alert
+              ? "border-red-500/35 bg-red-500/[0.06] text-red-800 dark:text-red-200"
+              : "text-[var(--ink-2)]"
           }`}
         >
-          <span className={det?.is_alert ? "text-red-400 font-medium" : "text-emerald-400 font-medium"}>
+          <span
+            className={
+              det?.is_alert
+                ? "text-red-600 dark:text-red-400 font-semibold"
+                : "text-emerald-700 dark:text-emerald-400 font-semibold"
+            }
+          >
             {det?.is_alert ? "Residual Alert: " : "SE Summary: "}
           </span>
           {summaryText}
         </div>
 
-        <div className="text-[11px] text-zinc-400 mb-2.5 font-medium">Residual Attribution</div>
+        <div className="text-[11px] text-[var(--ink-2)] mb-2.5 font-semibold">
+          Residual Attribution
+        </div>
 
         <div className="space-y-2.5 text-[11px]">
           {[
@@ -175,19 +211,19 @@ export function GridHealthPanel({ state }: GridHealthPanelProps) {
               label: "WLS χ² Stat",
               value: det ? det.chi2_stat.toFixed(1) : "0.0",
               pct: chiPct,
-              color: chiPct > 75 ? "bg-red-500" : "bg-emerald-500",
+              color: chiPct > 75 ? "bg-red-600 dark:bg-red-500" : "bg-emerald-700 dark:bg-emerald-500",
             },
             {
               label: "Max KCL ΔP",
               value: `${det ? det.max_kcl_mw.toFixed(3) : "0.000"} MW`,
               pct: kclPct,
-              color: kclPct > 52 ? "bg-amber-500" : "bg-emerald-500",
+              color: kclPct > 52 ? "bg-amber-500" : "bg-emerald-700 dark:bg-emerald-500",
             },
             {
               label: "Replay Match",
               value: `${repPct.toFixed(0)}%`,
               pct: repPct,
-              color: repPct > 45 ? "bg-red-500" : "bg-blue-500",
+              color: repPct > 45 ? "bg-red-600 dark:bg-red-500" : "bg-emerald-600",
             },
             {
               label: "IsolationForest",
@@ -196,15 +232,15 @@ export function GridHealthPanel({ state }: GridHealthPanelProps) {
               color:
                 (det?.ml_anomaly_score ?? -1) >= (det?.ml_threshold ?? 0.08)
                   ? "bg-amber-500"
-                  : "bg-blue-500",
+                  : "bg-emerald-600",
             },
           ].map((item) => (
             <div key={item.label}>
               <div className="flex items-center justify-between mb-1">
-                <span className="text-zinc-400">{item.label}</span>
-                <span className="font-mono text-zinc-200">{item.value}</span>
+                <span className="text-[var(--ink-2)]">{item.label}</span>
+                <span className="font-mono font-medium text-[var(--ink-1)]">{item.value}</span>
               </div>
-              <div className="h-1.5 w-full rounded-full bg-[#1e2027] overflow-hidden">
+              <div className="h-2 w-full rounded-full bg-[#e5e7eb] dark:bg-[#1e2027] overflow-hidden">
                 <div
                   className={`h-full rounded-full transition-all duration-300 ${item.color}`}
                   style={{ width: `${Math.max(4, item.pct)}%` }}

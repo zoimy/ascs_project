@@ -1,10 +1,12 @@
 import {
+  Moon,
   Pause,
   Play,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   SkipForward,
+  Sun,
   Wrench,
 } from "lucide-react";
 import type { TwinState } from "../types";
@@ -12,6 +14,8 @@ import type { TwinState } from "../types";
 interface HeaderBarProps {
   state: TwinState | null;
   wsConnected: boolean;
+  isDark: boolean;
+  onToggleTheme: () => void;
   onControl: (
     action: "play" | "pause" | "step" | "reset" | "set_defense" | "set_speed" | "restore_breakers",
     extra?: { defense_armed?: boolean; speed_hz?: number }
@@ -25,7 +29,13 @@ const SPEED_OPTIONS = [
   { label: "4×", hz: 4.0 },
 ];
 
-export function HeaderBar({ state, wsConnected, onControl }: HeaderBarProps) {
+export function HeaderBar({
+  state,
+  wsConnected,
+  isDark,
+  onToggleTheme,
+  onControl,
+}: HeaderBarProps) {
   const armed = state?.defense_armed ?? true;
   const running = state?.running ?? false;
   const speedHz = state?.speed_hz ?? 1.0;
@@ -38,39 +48,39 @@ export function HeaderBar({ state, wsConnected, onControl }: HeaderBarProps) {
     : false;
 
   return (
-    <header className="px-4 lg:px-6 pt-3 pb-2 flex flex-wrap items-center justify-between gap-3 border-b border-[#1c1e24] bg-[#0b0c0f]">
+    <header className="px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-header)]">
       {/* Context Strip */}
-      <div className="soc-pill rounded-lg px-1.5 py-1 flex flex-wrap items-center gap-1 text-[11px] tabular-nums">
-        <div className="px-2.5 py-1 rounded-md bg-[#0e1014] flex items-center gap-1.5">
-          <span className="text-zinc-500">Feeder</span>
-          <span className="text-zinc-200 font-medium">Chisinau-Est 110/10kV</span>
+      <div className="soc-pill rounded-full px-1.5 py-1 flex flex-wrap items-center gap-1 text-[11px] tabular-nums">
+        <div className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs">
+          <span className="text-[var(--ink-3)]">Feeder</span>
+          <span className="text-[var(--ink-1)] font-medium">Chisinau-Est 110/10kV</span>
         </div>
 
-        <div className="px-2.5 py-1 rounded-md bg-[#0e1014] flex items-center gap-1.5">
+        <div className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs">
           <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              wsConnected ? "bg-emerald-500" : "bg-red-500"
+            className={`h-2 w-2 rounded-full ${
+              wsConnected ? "bg-emerald-600 dark:bg-emerald-500" : "bg-red-500"
             }`}
           />
-          <span className="text-zinc-500">Bus</span>
-          <span className="text-zinc-200 font-mono">
+          <span className="text-[var(--ink-3)]">Bus</span>
+          <span className="text-[var(--ink-1)] font-mono">
             {state?.mqtt_mode === "mqtt-broker" ? "MQTT Live" : "MQTT In-Proc"}
           </span>
         </div>
 
-        <div className="px-2.5 py-1 rounded-md bg-[#0e1014] flex items-center gap-1.5">
-          <span className="text-zinc-500">Clock</span>
-          <span className="font-mono text-zinc-100 font-medium">
+        <div className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs">
+          <span className="text-[var(--ink-3)]">Clock</span>
+          <span className="font-mono text-[var(--ink-1)] font-medium">
             {state?.sim_time_str ?? "--:--"}
           </span>
-          <span className="text-zinc-500 font-mono">#{state?.tick ?? 0}</span>
+          <span className="text-[var(--ink-3)] font-mono">#{state?.tick ?? 0}</span>
         </div>
 
-        <div className="px-2.5 py-1 rounded-md bg-[#0e1014] flex items-center gap-1.5">
-          <span className="text-zinc-500">Guard</span>
+        <div className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs">
+          <span className="text-[var(--ink-3)]">Guard</span>
           <span
             className={`font-medium font-mono ${
-              det?.is_alert ? "text-red-400" : "text-emerald-400"
+              det?.is_alert ? "text-red-600 dark:text-red-400" : "text-emerald-700 dark:text-emerald-400"
             }`}
           >
             {det?.is_alert ? det.predicted_attack : "Nominal"}
@@ -83,7 +93,7 @@ export function HeaderBar({ state, wsConnected, onControl }: HeaderBarProps) {
         {hasOpenFeederBreaker && (
           <button
             onClick={() => onControl("restore_breakers")}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer transition"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border border-amber-600/35 bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer transition"
           >
             <Wrench className="h-3.5 w-3.5" /> Restore Grid
           </button>
@@ -91,35 +101,35 @@ export function HeaderBar({ state, wsConnected, onControl }: HeaderBarProps) {
 
         <button
           onClick={() => onControl("set_defense", { defense_armed: !armed })}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
+          className={`flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-medium transition cursor-pointer ${
             armed
-              ? "soc-btn-emerald"
-              : "bg-red-500/12 text-red-300 border-red-500/40 hover:bg-red-500/20"
+              ? "soc-btn-forest"
+              : "bg-red-600 text-white border border-red-700 hover:bg-red-700"
           }`}
         >
           {armed ? (
             <>
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> Defense Armed
+              <ShieldCheck className="h-3.5 w-3.5" /> Defense Armed
             </>
           ) : (
             <>
-              <ShieldAlert className="h-3.5 w-3.5 text-red-400" /> Defense Bypassed
+              <ShieldAlert className="h-3.5 w-3.5" /> Defense Bypassed
             </>
           )}
         </button>
 
         {/* Speed Selector */}
-        <div className="soc-pill flex items-center rounded-lg p-0.5 text-[11px] font-mono">
+        <div className="soc-pill flex items-center rounded-full p-0.5 text-[11px] font-mono">
           {SPEED_OPTIONS.map((opt) => {
             const active = Math.abs(speedHz - opt.hz) < 0.15;
             return (
               <button
                 key={opt.label}
                 onClick={() => onControl("set_speed", { speed_hz: opt.hz })}
-                className={`px-2 py-1 rounded-md cursor-pointer transition ${
+                className={`px-2.5 py-1 rounded-full cursor-pointer transition ${
                   active
-                    ? "bg-[#22252e] text-zinc-100 font-semibold"
-                    : "text-zinc-500 hover:text-zinc-300"
+                    ? "bg-[var(--bg-pill-active)] text-[var(--ink-1)] font-semibold shadow-2xs"
+                    : "text-[var(--ink-3)] hover:text-[var(--ink-1)]"
                 }`}
               >
                 {opt.label}
@@ -129,29 +139,38 @@ export function HeaderBar({ state, wsConnected, onControl }: HeaderBarProps) {
         </div>
 
         {/* Transport Controls */}
-        <div className="soc-pill flex items-center rounded-lg p-0.5">
+        <div className="soc-pill flex items-center rounded-full p-0.5">
           <button
             onClick={() => onControl(running ? "pause" : "play")}
-            className="p-1.5 rounded-md hover:bg-[#22252e] text-zinc-300 cursor-pointer transition"
+            className="p-1.5 rounded-full hover:bg-[var(--bg-pill-active)] text-[var(--ink-2)] hover:text-[var(--ink-1)] cursor-pointer transition"
             title={running ? "Pause simulation" : "Play simulation"}
           >
             {running ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
           </button>
           <button
             onClick={() => onControl("step")}
-            className="p-1.5 rounded-md hover:bg-[#22252e] text-zinc-300 cursor-pointer transition"
+            className="p-1.5 rounded-full hover:bg-[var(--bg-pill-active)] text-[var(--ink-2)] hover:text-[var(--ink-1)] cursor-pointer transition"
             title="Step 1 tick"
           >
             <SkipForward className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => onControl("reset")}
-            className="p-1.5 rounded-md hover:bg-[#22252e] text-zinc-300 cursor-pointer transition"
+            className="p-1.5 rounded-full hover:bg-[var(--bg-pill-active)] text-[var(--ink-2)] hover:text-[var(--ink-1)] cursor-pointer transition"
             title="Reset twin"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
         </div>
+
+        {/* Light / Dark Theme Toggle */}
+        <button
+          onClick={onToggleTheme}
+          className="soc-btn-outline h-8 w-8 rounded-full flex items-center justify-center cursor-pointer transition"
+          title={isDark ? "Switch to Light (Donezo) theme" : "Switch to Dark theme"}
+        >
+          {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+        </button>
       </div>
     </header>
   );

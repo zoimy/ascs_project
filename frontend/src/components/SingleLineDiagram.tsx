@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Cpu, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { Cpu, Maximize2, Minimize2, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import type { BusMeta, LineMeta, TopologyData, TwinState } from "../types";
 
 type DiagramMode = "split" | "physics" | "hmi";
@@ -7,6 +7,7 @@ type DiagramMode = "split" | "physics" | "hmi";
 interface SingleLineDiagramProps {
   topology: TopologyData | null;
   state: TwinState | null;
+  isDark: boolean;
   onBreakerCommand: (
     breakerId: string,
     command: "OPEN" | "CLOSE",
@@ -167,7 +168,7 @@ const EQUIP_POS: Record<string, EquipPos> = {
     y: 340,
     shortLabel: "Depozit Frigorific",
     labelSide: "right",
-    sprite: "/assets/scada/fan-2.png",
+    sprite: "/assets/scada/air-conditioner.png",
   },
   B10_10kV_Parc_Fotovoltaic: {
     x: 854,
@@ -181,30 +182,95 @@ const EQUIP_POS: Record<string, EquipPos> = {
 export function SingleLineDiagram({
   topology,
   state,
+  isDark,
   onBreakerCommand,
 }: SingleLineDiagramProps) {
   const [selectedBreaker, setSelectedBreaker] = useState<LineMeta | null>(null);
   const [selectedBus, setSelectedBus] = useState<BusMeta | null>(null);
   const [viewMode, setViewMode] = useState<DiagramMode>("split");
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [zoomPct, setZoomPct] = useState<100 | 125 | 150>(100);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setSelectedBreaker(null);
-        setSelectedBus(null);
+        if (selectedBreaker || selectedBus) {
+          setSelectedBreaker(null);
+          setSelectedBus(null);
+        } else if (isFullscreen) {
+          setIsFullscreen(false);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [selectedBreaker, selectedBus, isFullscreen]);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [isFullscreen]);
 
   if (!topology || !state) {
     return (
-      <div className="soc-card p-6 h-[500px] flex items-center justify-center text-zinc-400 text-sm">
+      <div className="soc-card p-6 h-[500px] flex items-center justify-center text-[var(--ink-3)] text-sm">
         Initializing Digital-Twin SCADA Mimic HMI...
       </div>
     );
   }
+
+  // Theme-adaptive SVG palette
+  const pal = isDark
+    ? {
+        canvasBg: "#0a0b0e",
+        gridStroke: "rgba(255, 255, 255, 0.025)",
+        sheath: "#181a20",
+        energizedCore: "#10b981",
+        flowTick: "#a7f3d0",
+        openCore: "#3f3f46",
+        alertCore: "#ef4444",
+        tileBg: "#13151a",
+        tileAlertBg: "#241114",
+        tileStroke: "#272a32",
+        hudBg: "#121318",
+        hudStroke: "#23252d",
+        hudText: "#a1a1aa",
+        cbBg: "#15171c",
+        cbStroke: "#2f333e",
+        cbText: "#e4e4e7",
+        labelMain: "#f4f4f5",
+        labelSub: "#a1a1aa",
+        busFill: "#14161b",
+        busStroke: "#2a2d37",
+        imgFilter: "saturate(0.55) contrast(1.06) brightness(0.92)",
+      }
+    : {
+        canvasBg: "#f8faf9",
+        gridStroke: "rgba(15, 23, 42, 0.045)",
+        sheath: "#e2ece6",
+        energizedCore: "#15803d",
+        flowTick: "#86efac",
+        openCore: "#9ca3af",
+        alertCore: "#dc2626",
+        tileBg: "#ffffff",
+        tileAlertBg: "#fef2f2",
+        tileStroke: "#d8e0dc",
+        hudBg: "#ffffff",
+        hudStroke: "#d1d5db",
+        hudText: "#374151",
+        cbBg: "#ffffff",
+        cbStroke: "#cbd5e1",
+        cbText: "#111827",
+        labelMain: "#111827",
+        labelSub: "#4b5563",
+        busFill: "#eef3f0",
+        busStroke: "#cbd5e1",
+        imgFilter: "saturate(0.95) contrast(1.03)",
+      };
 
   const affected = new Set(state.detection.affected_assets);
   const b0State = state.buses["B0_110kV_Moldelectrica"];
@@ -269,62 +335,111 @@ export function SingleLineDiagram({
   ];
 
   return (
-    <div className="soc-card p-4 relative overflow-hidden">
-      {/* Header + Mode Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div
+      className={
+        isFullscreen
+          ? "fixed inset-0 z-50 bg-[var(--bg-canvas)]/95 backdrop-blur-sm p-4 lg:p-6 flex flex-col gap-3 overflow-hidden"
+          : "soc-card p-5 relative overflow-hidden"
+      }
+    >
+      {/* Header + Mode Switcher + Fullscreen Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-1 shrink-0">
         <div>
-          <h2 className="text-[14px] font-medium text-zinc-100">
+          <h2 className="text-[15px] font-semibold text-[var(--ink-1)]">
             Chisinau-Est 110/10 kV SCADA Process Mimic
           </h2>
-          <p className="text-[11px] text-zinc-400">
-            Click any breaker coupling (<span className="font-mono text-zinc-300">CB_*</span>) to switch or any equipment unit to inspect KCL &amp; voltage residuals.
+          <p className="text-[11px] text-[var(--ink-3)]">
+            Click any breaker coupling (<span className="font-mono text-[var(--ink-2)]">CB_*</span>) to switch or any equipment unit to inspect KCL &amp; voltage residuals.
           </p>
         </div>
 
-        <div className="soc-pill flex items-center rounded-lg p-0.5 text-[11px] font-medium">
-          {(
-            [
-              { id: "split", label: "Split Diff" },
-              { id: "physics", label: "Physics" },
-              { id: "hmi", label: "Wire HMI" },
-            ] as { id: DiagramMode; label: string }[]
-          ).map((m) => (
-            <button
-              key={m.id}
-              onClick={() => setViewMode(m.id)}
-              className={`px-2.5 py-1 rounded-md cursor-pointer transition ${
-                viewMode === m.id
-                  ? "bg-[#22252e] text-zinc-100 font-semibold"
-                  : "text-zinc-500 hover:text-zinc-300"
-              }`}
-            >
-              {m.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          {isFullscreen && (
+            <div className="soc-pill flex items-center rounded-full p-0.5 text-[11px] font-mono">
+              {([100, 125, 150] as const).map((pct) => (
+                <button
+                  key={pct}
+                  onClick={() => setZoomPct(pct)}
+                  className={`px-2.5 py-1 rounded-full cursor-pointer transition ${
+                    zoomPct === pct
+                      ? "bg-[var(--bg-pill-active)] text-[var(--ink-1)] font-semibold shadow-2xs"
+                      : "text-[var(--ink-3)] hover:text-[var(--ink-1)]"
+                  }`}
+                >
+                  {pct === 100 ? "Fit" : `${pct}%`}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="soc-pill flex items-center rounded-full p-0.5 text-[11px] font-medium">
+            {(
+              [
+                { id: "split", label: "Split Diff" },
+                { id: "physics", label: "Physics" },
+                { id: "hmi", label: "Wire HMI" },
+              ] as { id: DiagramMode; label: string }[]
+            ).map((m) => (
+              <button
+                key={m.id}
+                onClick={() => setViewMode(m.id)}
+                className={`px-3 py-1 rounded-full cursor-pointer transition ${
+                  viewMode === m.id
+                    ? "bg-[var(--bg-pill-active)] text-[var(--ink-1)] font-semibold shadow-2xs"
+                    : "text-[var(--ink-3)] hover:text-[var(--ink-1)]"
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            onClick={() => {
+              setIsFullscreen((v) => !v);
+              setZoomPct(100);
+            }}
+            className="soc-btn-outline flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium cursor-pointer transition"
+            title={isFullscreen ? "Exit Full Size (Esc)" : "Open Full Size"}
+          >
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5" /> Exit Full Size
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5" /> Full Size
+              </>
+            )}
+          </button>
         </div>
       </div>
 
-      {/* Top Row: Clean Hairline 5-Cell Feeder Status Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-3">
+      {/* Top Row: Clean 5-Cell Feeder Status Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-1 shrink-0">
         {statusBadges.map((b) => {
           const isAlert = b.status === "alert";
           const isWarn = b.status === "warn";
           return (
             <div
               key={b.title}
-              className={`rounded-lg px-2.5 py-2 border flex items-center justify-between gap-2 ${
+              className={`rounded-xl px-3 py-2 border flex items-center justify-between gap-2 ${
                 isAlert
-                  ? "bg-red-500/[0.07] border-red-500/35"
+                  ? "bg-red-500/[0.08] border-red-500/35"
                   : isWarn
-                  ? "bg-amber-500/[0.07] border-amber-500/35"
-                  : "bg-[#0d0e12] border-[#1f2229]"
+                  ? "bg-amber-500/[0.08] border-amber-500/35"
+                  : "bg-[var(--bg-inset)] border-[var(--border-subtle)]"
               }`}
             >
               <div className="min-w-0">
-                <div className="text-[11px] font-medium text-zinc-300 truncate">{b.title}</div>
+                <div className="text-[11px] font-medium text-[var(--ink-2)] truncate">{b.title}</div>
                 <div
-                  className={`text-[10px] font-mono truncate ${
-                    isAlert ? "text-red-400" : isWarn ? "text-amber-400" : "text-emerald-400"
+                  className={`text-[10px] font-mono font-semibold truncate ${
+                    isAlert
+                      ? "text-red-600 dark:text-red-400"
+                      : isWarn
+                      ? "text-amber-600 dark:text-amber-400"
+                      : "text-emerald-700 dark:text-emerald-400"
                   }`}
                 >
                   {b.sub}
@@ -332,7 +447,11 @@ export function SingleLineDiagram({
               </div>
               <span
                 className={`h-2 w-2 rounded-full shrink-0 ${
-                  isAlert ? "bg-red-500" : isWarn ? "bg-amber-400" : "bg-emerald-500"
+                  isAlert
+                    ? "bg-red-500"
+                    : isWarn
+                    ? "bg-amber-500"
+                    : "bg-emerald-600 dark:bg-emerald-500"
                 }`}
               />
             </div>
@@ -340,360 +459,382 @@ export function SingleLineDiagram({
         })}
       </div>
 
-      {/* Precision Carbon-Graphite Process Mimic SVG */}
-      <svg
-        viewBox="0 0 1080 470"
-        className="w-full h-auto max-h-[450px] rounded-lg bg-[#0a0b0e] border border-[#1d1f26]"
+      {/* Process Mimic SVG */}
+      <div
+        className={
+          isFullscreen
+            ? "flex-1 min-h-0 overflow-auto rounded-xl border border-[var(--border-subtle)] flex items-center justify-center"
+            : ""
+        }
+        style={isFullscreen ? { backgroundColor: pal.canvasBg } : undefined}
       >
-        <defs>
-          <pattern id="mimicGrid" width="24" height="24" patternUnits="userSpaceOnUse">
-            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(255, 255, 255, 0.025)" strokeWidth="1" />
-          </pattern>
-        </defs>
+        <svg
+          viewBox="0 0 1080 470"
+          className={
+            isFullscreen
+              ? zoomPct === 100
+                ? "w-full h-full max-w-full max-h-full"
+                : "h-auto shrink-0"
+              : "w-full h-auto max-h-[450px] rounded-xl border border-[var(--border-subtle)]"
+          }
+          style={isFullscreen && zoomPct > 100 ? { width: `${zoomPct}%` } : undefined}
+        >
+          <defs>
+            <pattern id="mimicGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+              <path d="M 24 0 L 0 0 0 24" fill="none" stroke={pal.gridStroke} strokeWidth="1" />
+            </pattern>
+          </defs>
 
-        <rect width="1080" height="470" fill="#0a0b0e" />
-        <rect width="1080" height="470" fill="url(#mimicGrid)" />
+          <rect width="1080" height="470" fill={pal.canvasBg} />
+          <rect width="1080" height="470" fill="url(#mimicGrid)" />
 
-        {/* Clean Top-Right Legend */}
-        <g transform="translate(866, 8)">
-          <rect x="0" y="0" width="202" height="20" rx="5" fill="#111215" stroke="#22242a" />
-          <circle cx="13" cy="10" r="3" fill="#ef4444" />
-          <text x="21" y="13" fill="#a1a1aa" fontSize="9">Attack</text>
-          <circle cx="70" cy="10" r="3" fill="#10b981" />
-          <text x="78" y="13" fill="#a1a1aa" fontSize="9">Energized</text>
-          <circle cx="144" cy="10" r="3" fill="#52525b" />
-          <text x="152" y="13" fill="#a1a1aa" fontSize="9">Open</text>
-        </g>
+          {/* Clean Top-Right Legend */}
+          <g transform="translate(866, 8)">
+            <rect x="0" y="0" width="202" height="20" rx="6" fill={pal.hudBg} stroke={pal.hudStroke} />
+            <circle cx="13" cy="10" r="3" fill={pal.alertCore} />
+            <text x="21" y="13" fill={pal.hudText} fontSize="9">Attack</text>
+            <circle cx="70" cy="10" r="3" fill={pal.energizedCore} />
+            <text x="78" y="13" fill={pal.hudText} fontSize="9">Energized</text>
+            <circle cx="144" cy="10" r="3" fill={pal.openCore} />
+            <text x="152" y="13" fill={pal.hudText} fontSize="9">Open</text>
+          </g>
 
-        {/* HV Pipe Conduits + Dual 110/10 kV 25 MVA Transformers */}
-        {[192, 278].map((ty, idx) => {
-          const d = `M 98 ${idx === 0 ? 224 : 246} L 122 ${idx === 0 ? 224 : 246} L 122 ${ty} L 282 ${ty}`;
-          return (
-            <g key={ty}>
-              <path d={d} fill="none" stroke="#181a20" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" />
-              <path d={d} fill="none" stroke="#10b981" strokeWidth="2.2" />
-              <path d={d} fill="none" stroke="#a7f3d0" strokeWidth="1.2" className="animate-power-flow" />
+          {/* HV Pipe Conduits + Dual 110/10 kV 25 MVA Transformers */}
+          {[192, 278].map((ty, idx) => {
+            const d = `M 98 ${idx === 0 ? 224 : 246} L 122 ${idx === 0 ? 224 : 246} L 122 ${ty} L 282 ${ty}`;
+            return (
+              <g key={ty}>
+                <path d={d} fill="none" stroke={pal.sheath} strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" />
+                <path d={d} fill="none" stroke={pal.energizedCore} strokeWidth="2.2" />
+                <path d={d} fill="none" stroke={pal.flowTick} strokeWidth="1.2" className="animate-power-flow" />
 
-              {/* Hardware Tile for Transformer */}
-              <rect x="157" y={ty - 27} width="54" height="54" rx="8" fill="#13151a" stroke="#272a32" />
-              <circle cx="204" cy={ty - 20} r="2.2" fill="#10b981" />
-              <image
-                href="/assets/scada/energy-meter.png"
-                x={184 - 22}
-                y={ty - 22}
-                width={44}
-                height={44}
-                preserveAspectRatio="xMidYMid meet"
-                style={{ filter: "saturate(0.55) contrast(1.06) brightness(0.92)" }}
-              />
-            </g>
-          );
-        })}
+                <rect x="157" y={ty - 27} width="54" height="54" rx="9" fill={pal.tileBg} stroke={pal.tileStroke} />
+                <circle cx="204" cy={ty - 20} r="2.2" fill={pal.energizedCore} />
+                <image
+                  href="/assets/scada/energy-meter.png"
+                  x={184 - 22}
+                  y={ty - 22}
+                  width={44}
+                  height={44}
+                  preserveAspectRatio="xMidYMid meet"
+                  style={{ filter: pal.imgFilter }}
+                />
+              </g>
+            );
+          })}
 
-        {/* Transformer HUD pill */}
-        <g transform="translate(184, 336)">
-          <rect x="-56" y="-11" width="112" height="22" rx="5" fill="#121318" stroke="#272932" />
-          <text x="0" y="3.5" textAnchor="middle" fill="#d4d4d8" fontSize="9.2" fontFamily="JetBrains Mono, monospace">
-            2×25 MVA · {(viewMode === "hmi" ? state.kpis.obs_trafo_p_mw : state.kpis.trafo_p_mw).toFixed(1)} MW
-          </text>
-        </g>
+          {/* Transformer HUD pill */}
+          <g transform="translate(184, 336)">
+            <rect x="-56" y="-11" width="112" height="22" rx="6" fill={pal.hudBg} stroke={pal.hudStroke} />
+            <text x="0" y="3.5" textAnchor="middle" fill={pal.hudText} fontSize="9.2" fontWeight="500" fontFamily="JetBrains Mono, monospace">
+              2×25 MVA · {(viewMode === "hmi" ? state.kpis.obs_trafo_p_mw : state.kpis.trafo_p_mw).toFixed(1)} MW
+            </text>
+          </g>
 
-        {/* Precision Conduits + Metallic Breaker Couplings */}
-        {topology.lines.map((line) => {
-          const lstate = state.lines[line.line_id];
-          const spec = CONDUIT_SPECS[line.line_id];
-          if (!lstate || !spec) return null;
+          {/* Precision Conduits + Breaker Couplings */}
+          {topology.lines.map((line) => {
+            const lstate = state.lines[line.line_id];
+            const spec = CONDUIT_SPECS[line.line_id];
+            if (!lstate || !spec) return null;
 
-          const closed = viewMode === "hmi" ? lstate.obs_closed : lstate.true_closed;
-          const displayP = viewMode === "hmi" ? lstate.obs_p_from_mw : lstate.true_p_from_mw;
-          const displayLoad =
-            viewMode === "hmi" ? lstate.obs_loading_percent : lstate.true_loading_percent;
+            const closed = viewMode === "hmi" ? lstate.obs_closed : lstate.true_closed;
+            const displayP = viewMode === "hmi" ? lstate.obs_p_from_mw : lstate.true_p_from_mw;
+            const displayLoad =
+              viewMode === "hmi" ? lstate.obs_loading_percent : lstate.true_loading_percent;
 
-          const isDiverged =
-            lstate.obs_closed !== lstate.true_closed ||
-            Math.abs(lstate.obs_p_from_mw - lstate.true_p_from_mw) > 0.18 ||
-            Math.abs(lstate.obs_loading_percent - lstate.true_loading_percent) > 8.0;
+            const isDiverged =
+              lstate.obs_closed !== lstate.true_closed ||
+              Math.abs(lstate.obs_p_from_mw - lstate.true_p_from_mw) > 0.18 ||
+              Math.abs(lstate.obs_loading_percent - lstate.true_loading_percent) > 8.0;
 
-          const isSuspect =
-            affected.has(line.line_id) ||
-            affected.has(line.breaker_id) ||
-            lstate.blocked_recently;
-          const energizedFlow = closed && Math.abs(displayP) > 0.05;
+            const isSuspect =
+              affected.has(line.line_id) ||
+              affected.has(line.breaker_id) ||
+              lstate.blocked_recently;
+            const energizedFlow = closed && Math.abs(displayP) > 0.05;
 
-          const coreColor = isSuspect ? "#ef4444" : closed ? "#10b981" : "#3f3f46";
-          const isTie = line.line_id === "L_TIE_AB";
-          const shortCode = line.breaker_id.replace("CB_", "");
-          const halfW = shortCode.length > 5 ? 39 : 31;
+            const coreColor = isSuspect ? pal.alertCore : closed ? pal.energizedCore : pal.openCore;
+            const isTie = line.line_id === "L_TIE_AB";
+            const shortCode = line.breaker_id.replace("CB_", "");
+            const halfW = shortCode.length > 5 ? 39 : 31;
 
-          return (
-            <g key={line.line_id}>
-              <path
-                d={spec.pathD}
-                fill="none"
-                stroke="#181a20"
-                strokeWidth={isTie ? 5.5 : 7.5}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <path
-                d={spec.pathD}
-                fill="none"
-                stroke={coreColor}
-                strokeWidth={closed ? 2.2 : 1.5}
-                strokeDasharray={closed ? undefined : "5 5"}
-              />
-              {energizedFlow && (
+            return (
+              <g key={line.line_id}>
                 <path
                   d={spec.pathD}
                   fill="none"
-                  stroke={isSuspect ? "#fca5a5" : "#a7f3d0"}
-                  strokeWidth="1.2"
-                  className="animate-power-flow"
+                  stroke={pal.sheath}
+                  strokeWidth={isTie ? 5.5 : 7.5}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                 />
-              )}
+                <path
+                  d={spec.pathD}
+                  fill="none"
+                  stroke={coreColor}
+                  strokeWidth={closed ? 2.2 : 1.5}
+                  strokeDasharray={closed ? undefined : "5 5"}
+                />
+                {energizedFlow && (
+                  <path
+                    d={spec.pathD}
+                    fill="none"
+                    stroke={isSuspect ? "#fca5a5" : pal.flowTick}
+                    strokeWidth="1.2"
+                    className="animate-power-flow"
+                  />
+                )}
 
-              {!isTie && (
-                <g transform={`translate(${spec.hudX}, ${spec.hudY})`}>
+                {!isTie && (
+                  <g transform={`translate(${spec.hudX}, ${spec.hudY})`}>
+                    <rect
+                      x="-46"
+                      y="-10"
+                      width="92"
+                      height="20"
+                      rx="6"
+                      fill={pal.hudBg}
+                      stroke={isSuspect ? "rgba(220, 38, 38, 0.5)" : pal.hudStroke}
+                    />
+                    <text
+                      x="0"
+                      y="3"
+                      textAnchor="middle"
+                      fill={isSuspect ? pal.alertCore : pal.hudText}
+                      fontSize="9"
+                      fontWeight="500"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      {displayP.toFixed(2)} MW · {displayLoad.toFixed(0)}%
+                    </text>
+                  </g>
+                )}
+
+                <g
+                  onClick={() => {
+                    setSelectedBus(null);
+                    setSelectedBreaker(line);
+                  }}
+                  className="cursor-pointer"
+                >
                   <rect
-                    x="-46"
-                    y="-10"
-                    width="92"
-                    height="20"
-                    rx="5"
-                    fill="#121318"
-                    stroke={isSuspect ? "rgba(239, 68, 68, 0.5)" : "#23252d"}
+                    x={spec.cbX - halfW}
+                    y={spec.cbY - 11}
+                    width={halfW * 2}
+                    height="22"
+                    rx="6"
+                    fill={
+                      lstate.blocked_recently
+                        ? isDark
+                          ? "#2b1215"
+                          : "#fef2f2"
+                        : pal.cbBg
+                    }
+                    stroke={
+                      lstate.blocked_recently
+                        ? pal.alertCore
+                        : closed
+                        ? pal.cbStroke
+                        : pal.openCore
+                    }
+                    strokeWidth={lstate.blocked_recently ? "1.5" : "1"}
+                  />
+                  <circle
+                    cx={spec.cbX - halfW + 11}
+                    cy={spec.cbY}
+                    r="2.5"
+                    fill={
+                      lstate.blocked_recently
+                        ? pal.alertCore
+                        : closed
+                        ? pal.energizedCore
+                        : pal.openCore
+                    }
                   />
                   <text
-                    x="0"
-                    y="3"
+                    x={spec.cbX + 4}
+                    y={spec.cbY + 3.2}
                     textAnchor="middle"
-                    fill={isSuspect ? "#fca5a5" : "#a1a1aa"}
-                    fontSize="9"
+                    fill={lstate.blocked_recently ? pal.alertCore : pal.cbText}
+                    fontSize="8.5"
+                    fontWeight="600"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {displayP.toFixed(2)} MW · {displayLoad.toFixed(0)}%
+                    {shortCode}
                   </text>
-                </g>
-              )}
 
-              {/* Precision Breaker Coupling */}
+                  {lstate.blocked_recently && (
+                    <g transform={`translate(${spec.cbX}, ${spec.cbY + 18})`}>
+                      <rect x="-28" y="-6" width="56" height="12" rx="3" fill="#dc2626" />
+                      <text x="0" y="2.5" textAnchor="middle" fill="#ffffff" fontSize="7.2" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+                        BLOCKED
+                      </text>
+                    </g>
+                  )}
+
+                  {viewMode === "split" && isDiverged && !lstate.blocked_recently && (
+                    <g transform={`translate(${spec.cbX}, ${spec.cbY + 18})`}>
+                      <rect x="-27" y="-6" width="54" height="12" rx="3" fill="#d97706" />
+                      <text x="0" y="2.5" textAnchor="middle" fill="#ffffff" fontSize="7.2" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+                        HMI≠PHYS
+                      </text>
+                    </g>
+                  )}
+                </g>
+              </g>
+            );
+          })}
+
+          {/* Vertical 10 kV Main Busbar Manifold (B1) */}
+          <g
+            onClick={() => {
+              const b1Meta = topology.buses.find((b) => b.bus_id === "B1_10kV_Chisinau_Est");
+              if (b1Meta) {
+                setSelectedBreaker(null);
+                setSelectedBus(b1Meta);
+              }
+            }}
+            className="cursor-pointer"
+          >
+            <rect x="284" y="66" width="16" height="338" rx="5" fill={pal.busFill} stroke={pal.busStroke} strokeWidth="1.2" />
+            <line x1="292" y1="78" x2="292" y2="392" stroke={pal.energizedCore} strokeWidth="2.5" />
+            {[92, 235, 378].map((py) => (
+              <circle key={py} cx="292" cy={py} r="4" fill={pal.tileBg} stroke={pal.energizedCore} strokeWidth="1.5" />
+            ))}
+            <rect x="224" y="22" width="136" height="22" rx="6" fill={pal.hudBg} stroke={pal.hudStroke} />
+            <text x="292" y="36.5" textAnchor="middle" fill={pal.labelMain} fontSize="9.5" fontWeight="600" fontFamily="JetBrains Mono, monospace">
+              10 kV BUS · {b1Vm.toFixed(3)} pu
+            </text>
+          </g>
+
+          {/* 3D PNG Equipment Tiles */}
+          {topology.buses.map((bus) => {
+            if (bus.bus_id === "B1_10kV_Chisinau_Est") return null;
+            const pos = EQUIP_POS[bus.bus_id];
+            const bstate = state.buses[bus.bus_id];
+            if (!pos || !bstate) return null;
+
+            const isBusSuspect = affected.has(bus.bus_id) || affected.has(bus.rtu_id);
+            const is110 = bus.vn_kv === 110;
+            const displayVmPu = viewMode === "hmi" ? bstate.obs_vm_pu : bstate.true_vm_pu;
+            const displayLoadMw =
+              viewMode === "hmi" ? bstate.obs_p_load_mw : bstate.true_p_load_mw;
+            const displayGenMw =
+              viewMode === "hmi" ? bstate.obs_p_gen_mw : bstate.true_p_gen_mw;
+            const energized = viewMode === "hmi" ? displayVmPu >= 0.15 : bstate.energized;
+            const busDiverged =
+              Math.abs(bstate.obs_vm_pu - bstate.true_vm_pu) > 0.015 ||
+              Math.abs(bstate.obs_p_load_mw - bstate.true_p_load_mw) > 0.18;
+
+            const ledColor =
+              !energized || isBusSuspect
+                ? pal.alertCore
+                : is110
+                ? "#2563eb"
+                : bus.has_pv
+                ? "#d97706"
+                : pal.energizedCore;
+
+            const subText = energized
+              ? bus.has_pv
+                ? `PV +${displayGenMw.toFixed(2)} MW`
+                : is110
+                ? `${displayVmPu.toFixed(3)} pu`
+                : `${displayVmPu.toFixed(3)} pu · ${displayLoadMw.toFixed(2)} MW`
+              : "DE-ENERGIZED";
+
+            const textX = pos.labelSide === "right" ? pos.x + 36 : pos.x;
+            const textY = pos.labelSide === "right" ? pos.y - 4 : pos.y + 40;
+            const anchor = pos.labelSide === "right" ? "start" : "middle";
+
+            return (
               <g
+                key={bus.bus_id}
                 onClick={() => {
-                  setSelectedBus(null);
-                  setSelectedBreaker(line);
+                  setSelectedBreaker(null);
+                  setSelectedBus(bus);
                 }}
                 className="cursor-pointer"
               >
                 <rect
-                  x={spec.cbX - halfW}
-                  y={spec.cbY - 11}
-                  width={halfW * 2}
-                  height="22"
-                  rx="4"
-                  fill={lstate.blocked_recently ? "#2b1215" : "#15171c"}
-                  stroke={
-                    lstate.blocked_recently
-                      ? "#ef4444"
-                      : closed
-                      ? "#2f333e"
-                      : "#3f3f46"
-                  }
-                  strokeWidth={lstate.blocked_recently ? "1.5" : "1"}
+                  x={pos.x - 28}
+                  y={pos.y - 28}
+                  width="56"
+                  height="56"
+                  rx="10"
+                  fill={isBusSuspect ? pal.tileAlertBg : pal.tileBg}
+                  stroke={isBusSuspect || !energized ? pal.alertCore : pal.tileStroke}
+                  strokeWidth={isBusSuspect || !energized ? "1.6" : "1"}
                 />
-                <circle
-                  cx={spec.cbX - halfW + 11}
-                  cy={spec.cbY}
-                  r="2.5"
-                  fill={lstate.blocked_recently ? "#ef4444" : closed ? "#10b981" : "#71717a"}
+                <circle cx={pos.x + 21} cy={pos.y - 21} r="2.4" fill={ledColor} />
+
+                <image
+                  href={pos.sprite}
+                  x={pos.x - 23}
+                  y={pos.y - 23}
+                  width={46}
+                  height={46}
+                  preserveAspectRatio="xMidYMid meet"
+                  opacity={energized ? 0.98 : 0.35}
+                  style={{
+                    filter: energized ? pal.imgFilter : "grayscale(1) brightness(0.75)",
+                  }}
                 />
+
+                <text x={textX} y={textY} textAnchor={anchor} fill={pal.labelMain} fontSize="10.2" fontWeight="600">
+                  {pos.shortLabel}
+                </text>
                 <text
-                  x={spec.cbX + 4}
-                  y={spec.cbY + 3.2}
-                  textAnchor="middle"
-                  fill={lstate.blocked_recently ? "#fecaca" : "#e4e4e7"}
-                  fontSize="8.5"
-                  fontWeight="600"
+                  x={textX}
+                  y={textY + 12}
+                  textAnchor={anchor}
+                  fill={energized ? pal.labelSub : pal.alertCore}
+                  fontSize="9.2"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  {shortCode}
+                  {subText}
                 </text>
 
-                {lstate.blocked_recently && (
-                  <g transform={`translate(${spec.cbX}, ${spec.cbY + 18})`}>
-                    <rect x="-28" y="-6" width="56" height="12" rx="3" fill="#450a0a" stroke="#ef4444" strokeWidth="0.9" />
-                    <text x="0" y="2.5" textAnchor="middle" fill="#fecaca" fontSize="7.2" fontWeight="700" fontFamily="JetBrains Mono, monospace">
-                      BLOCKED
-                    </text>
-                  </g>
-                )}
-
-                {viewMode === "split" && isDiverged && !lstate.blocked_recently && (
-                  <g transform={`translate(${spec.cbX}, ${spec.cbY + 18})`}>
-                    <rect x="-27" y="-6" width="54" height="12" rx="3" fill="#451a03" stroke="#f59e0b" strokeWidth="0.9" />
-                    <text x="0" y="2.5" textAnchor="middle" fill="#fde68a" fontSize="7.2" fontWeight="700" fontFamily="JetBrains Mono, monospace">
-                      HMI≠PHYS
+                {viewMode === "split" && busDiverged && (
+                  <g
+                    transform={`translate(${
+                      pos.labelSide === "right" ? textX + 26 : pos.x
+                    }, ${textY + 23})`}
+                  >
+                    <rect x="-25" y="-6" width="50" height="12" rx="3" fill="#d97706" />
+                    <text x="0" y="2.5" textAnchor="middle" fill="#ffffff" fontSize="7.2" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+                      SPOOFED
                     </text>
                   </g>
                 )}
               </g>
-            </g>
-          );
-        })}
-
-        {/* Vertical 10 kV Main Busbar Manifold (B1) */}
-        <g
-          onClick={() => {
-            const b1Meta = topology.buses.find((b) => b.bus_id === "B1_10kV_Chisinau_Est");
-            if (b1Meta) {
-              setSelectedBreaker(null);
-              setSelectedBus(b1Meta);
-            }
-          }}
-          className="cursor-pointer"
-        >
-          <rect x="284" y="66" width="16" height="338" rx="4" fill="#14161b" stroke="#2a2d37" strokeWidth="1.2" />
-          <line x1="292" y1="78" x2="292" y2="392" stroke="#10b981" strokeWidth="2.5" />
-          {[92, 235, 378].map((py) => (
-            <circle key={py} cx="292" cy={py} r="4" fill="#111215" stroke="#10b981" strokeWidth="1.5" />
-          ))}
-          <rect x="224" y="22" width="136" height="22" rx="5" fill="#121318" stroke="#272932" />
-          <text x="292" y="36.5" textAnchor="middle" fill="#e4e4e7" fontSize="9.5" fontWeight="600" fontFamily="JetBrains Mono, monospace">
-            10 kV BUS · {b1Vm.toFixed(3)} pu
-          </text>
-        </g>
-
-        {/* Color-Graded 3D PNG Equipment Tiles */}
-        {topology.buses.map((bus) => {
-          if (bus.bus_id === "B1_10kV_Chisinau_Est") return null;
-          const pos = EQUIP_POS[bus.bus_id];
-          const bstate = state.buses[bus.bus_id];
-          if (!pos || !bstate) return null;
-
-          const isBusSuspect = affected.has(bus.bus_id) || affected.has(bus.rtu_id);
-          const is110 = bus.vn_kv === 110;
-          const displayVmPu = viewMode === "hmi" ? bstate.obs_vm_pu : bstate.true_vm_pu;
-          const displayLoadMw =
-            viewMode === "hmi" ? bstate.obs_p_load_mw : bstate.true_p_load_mw;
-          const displayGenMw =
-            viewMode === "hmi" ? bstate.obs_p_gen_mw : bstate.true_p_gen_mw;
-          const energized = viewMode === "hmi" ? displayVmPu >= 0.15 : bstate.energized;
-          const busDiverged =
-            Math.abs(bstate.obs_vm_pu - bstate.true_vm_pu) > 0.015 ||
-            Math.abs(bstate.obs_p_load_mw - bstate.true_p_load_mw) > 0.18;
-
-          const ledColor =
-            !energized || isBusSuspect
-              ? "#ef4444"
-              : is110
-              ? "#3b82f6"
-              : bus.has_pv
-              ? "#f59e0b"
-              : "#10b981";
-
-          const subText = energized
-            ? bus.has_pv
-              ? `PV +${displayGenMw.toFixed(2)} MW`
-              : is110
-              ? `${displayVmPu.toFixed(3)} pu`
-              : `${displayVmPu.toFixed(3)} pu · ${displayLoadMw.toFixed(2)} MW`
-            : "DE-ENERGIZED";
-
-          const textX = pos.labelSide === "right" ? pos.x + 36 : pos.x;
-          const textY = pos.labelSide === "right" ? pos.y - 4 : pos.y + 40;
-          const anchor = pos.labelSide === "right" ? "start" : "middle";
-
-          return (
-            <g
-              key={bus.bus_id}
-              onClick={() => {
-                setSelectedBreaker(null);
-                setSelectedBus(bus);
-              }}
-              className="cursor-pointer"
-            >
-              {/* Clean Graphite Hardware Frame */}
-              <rect
-                x={pos.x - 28}
-                y={pos.y - 28}
-                width="56"
-                height="56"
-                rx="8"
-                fill={isBusSuspect ? "#241114" : "#13151a"}
-                stroke={isBusSuspect || !energized ? "#ef4444" : "#272a32"}
-                strokeWidth={isBusSuspect || !energized ? "1.6" : "1"}
-              />
-              {/* Status LED dot */}
-              <circle cx={pos.x + 21} cy={pos.y - 21} r="2.4" fill={ledColor} />
-
-              {/* Unified industrial color-graded 3D PNG */}
-              <image
-                href={pos.sprite}
-                x={pos.x - 23}
-                y={pos.y - 23}
-                width={46}
-                height={46}
-                preserveAspectRatio="xMidYMid meet"
-                opacity={energized ? 0.96 : 0.35}
-                style={{
-                  filter: energized
-                    ? "saturate(0.55) contrast(1.06) brightness(0.92)"
-                    : "grayscale(1) brightness(0.6)",
-                }}
-              />
-
-              <text x={textX} y={textY} textAnchor={anchor} fill="#f4f4f5" fontSize="10.2" fontWeight="600">
-                {pos.shortLabel}
-              </text>
-              <text
-                x={textX}
-                y={textY + 12}
-                textAnchor={anchor}
-                fill={energized ? "#a1a1aa" : "#f87171"}
-                fontSize="9.2"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {subText}
-              </text>
-
-              {viewMode === "split" && busDiverged && (
-                <g
-                  transform={`translate(${
-                    pos.labelSide === "right" ? textX + 26 : pos.x
-                  }, ${textY + 23})`}
-                >
-                  <rect x="-25" y="-6" width="50" height="12" rx="3" fill="#451a03" stroke="#f59e0b" strokeWidth="0.9" />
-                  <text x="0" y="2.5" textAnchor="middle" fill="#fde68a" fontSize="7.2" fontWeight="700" fontFamily="JetBrains Mono, monospace">
-                    SPOOFED
-                  </text>
-                </g>
-              )}
-            </g>
-          );
-        })}
-      </svg>
+            );
+          })}
+        </svg>
+      </div>
 
       {/* Breaker Interactive Command Modal */}
       {selectedBreaker && selectedLineState && (
-        <div className="absolute bottom-5 right-5 w-80 soc-card p-4 z-20 border-[#323642] shadow-2xl">
+        <div className="absolute bottom-5 right-5 w-80 soc-card p-4 z-20 shadow-2xl">
           <div className="flex items-start justify-between mb-2">
             <div>
-              <div className="text-[11px] text-blue-400 font-mono">
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono font-medium">
                 {selectedBreaker.breaker_id} · {selectedBreaker.rtu_id}
               </div>
-              <div className="text-sm font-semibold text-zinc-100">{selectedBreaker.label}</div>
+              <div className="text-sm font-semibold text-[var(--ink-1)]">{selectedBreaker.label}</div>
             </div>
-            <button onClick={() => setSelectedBreaker(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+            <button onClick={() => setSelectedBreaker(null)} className="text-[var(--ink-3)] hover:text-[var(--ink-1)] cursor-pointer">
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="soc-card-inner p-2.5 text-[11px] text-zinc-300 space-y-1 mb-3 font-mono">
+          <div className="soc-card-inner p-2.5 text-[11px] text-[var(--ink-2)] space-y-1 mb-3 font-mono">
             <div>
               True:{" "}
-              <span className={selectedLineState.true_closed ? "text-emerald-400" : "text-red-400"}>
+              <span className={selectedLineState.true_closed ? "text-emerald-700 dark:text-emerald-400 font-semibold" : "text-red-600 dark:text-red-400 font-semibold"}>
                 {selectedLineState.true_closed ? "CLOSED" : "OPEN"}
               </span>{" "}
               | Wire HMI:{" "}
-              <span className={selectedLineState.obs_closed ? "text-emerald-300" : "text-red-300"}>
+              <span className={selectedLineState.obs_closed ? "text-emerald-700 dark:text-emerald-300" : "text-red-600 dark:text-red-300"}>
                 {selectedLineState.obs_closed ? "CLOSED" : "OPEN"}
               </span>
             </div>
@@ -704,7 +845,7 @@ export function SingleLineDiagram({
             </div>
             <div>
               Line Physics Max |z|:{" "}
-              <span className="text-blue-400">
+              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
                 {(state.detection.line_max_z?.[selectedBreaker.line_id] ?? 0).toFixed(2)}
               </span>
             </div>
@@ -716,7 +857,7 @@ export function SingleLineDiagram({
                 onBreakerCommand(selectedBreaker.breaker_id, "OPEN", false);
                 setSelectedBreaker(null);
               }}
-              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-red-500/12 text-red-300 border border-red-500/35 hover:bg-red-500/20 font-medium cursor-pointer"
+              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-full bg-red-600/12 text-red-700 dark:text-red-300 border border-red-600/30 hover:bg-red-600/20 font-medium cursor-pointer"
             >
               <ShieldAlert className="h-3.5 w-3.5" /> Rogue OPEN
             </button>
@@ -725,7 +866,7 @@ export function SingleLineDiagram({
                 onBreakerCommand(selectedBreaker.breaker_id, "OPEN", true);
                 setSelectedBreaker(null);
               }}
-              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-amber-500/12 text-amber-300 border border-amber-500/35 hover:bg-amber-500/20 font-medium cursor-pointer"
+              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-full bg-amber-500/12 text-amber-800 dark:text-amber-300 border border-amber-500/35 hover:bg-amber-500/20 font-medium cursor-pointer"
             >
               <ShieldCheck className="h-3.5 w-3.5" /> Auth OPEN
             </button>
@@ -734,7 +875,7 @@ export function SingleLineDiagram({
                 onBreakerCommand(selectedBreaker.breaker_id, "CLOSE", true);
                 setSelectedBreaker(null);
               }}
-              className="col-span-2 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg soc-btn-emerald font-medium cursor-pointer"
+              className="col-span-2 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-full soc-btn-forest font-medium cursor-pointer"
             >
               Authorized CLOSE / Restore
             </button>
@@ -744,37 +885,37 @@ export function SingleLineDiagram({
 
       {/* Bus Physics Inspector Modal */}
       {selectedBus && selectedBusState && (
-        <div className="absolute bottom-5 right-5 w-80 soc-card p-4 z-20 border-[#323642] shadow-2xl">
+        <div className="absolute bottom-5 right-5 w-80 soc-card p-4 z-20 shadow-2xl">
           <div className="flex items-start justify-between mb-2">
             <div>
-              <div className="text-[11px] text-blue-400 font-mono flex items-center gap-1.5">
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono flex items-center gap-1.5 font-medium">
                 <Cpu className="h-3.5 w-3.5" /> {selectedBus.bus_id}
               </div>
-              <div className="text-sm font-semibold text-zinc-100">{selectedBus.label}</div>
+              <div className="text-sm font-semibold text-[var(--ink-1)]">{selectedBus.label}</div>
             </div>
-            <button onClick={() => setSelectedBus(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+            <button onClick={() => setSelectedBus(null)} className="text-[var(--ink-3)] hover:text-[var(--ink-1)] cursor-pointer">
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="soc-card-inner p-2.5 text-[11px] text-zinc-300 space-y-1.5 font-mono">
+          <div className="soc-card-inner p-2.5 text-[11px] text-[var(--ink-2)] space-y-1.5 font-mono">
             <div>
-              RTU: <span className="text-zinc-100">{selectedBus.rtu_id}</span> · Tier:{" "}
-              <span className="uppercase text-emerald-400">{selectedBus.criticality}</span>
+              RTU: <span className="text-[var(--ink-1)] font-semibold">{selectedBus.rtu_id}</span> · Tier:{" "}
+              <span className="uppercase text-emerald-700 dark:text-emerald-400 font-semibold">{selectedBus.criticality}</span>
             </div>
             <div>
               Voltage True vs Obs:{" "}
-              <span className="text-emerald-400">{selectedBusState.true_vm_pu.toFixed(4)}</span> /{" "}
-              <span className="text-blue-400">{selectedBusState.obs_vm_pu.toFixed(4)}</span> pu
+              <span className="text-emerald-700 dark:text-emerald-400">{selectedBusState.true_vm_pu.toFixed(4)}</span> /{" "}
+              <span className="text-blue-600 dark:text-blue-400">{selectedBusState.obs_vm_pu.toFixed(4)}</span> pu
             </div>
             <div>
               Load True vs Obs:{" "}
-              <span className="text-emerald-400">{selectedBusState.true_p_load_mw.toFixed(3)}</span> /{" "}
-              <span className="text-blue-400">{selectedBusState.obs_p_load_mw.toFixed(3)}</span> MW
+              <span className="text-emerald-700 dark:text-emerald-400">{selectedBusState.true_p_load_mw.toFixed(3)}</span> /{" "}
+              <span className="text-blue-600 dark:text-blue-400">{selectedBusState.obs_p_load_mw.toFixed(3)}</span> MW
             </div>
             {selectedBus.has_pv && (
               <div>
                 Solar PV Gen:{" "}
-                <span className="text-amber-400">{selectedBusState.true_p_gen_mw.toFixed(3)} MW</span>
+                <span className="text-amber-600 dark:text-amber-400">{selectedBusState.true_p_gen_mw.toFixed(3)} MW</span>
               </div>
             )}
             <div>
@@ -782,8 +923,8 @@ export function SingleLineDiagram({
               <span
                 className={
                   Math.abs(state.detection.bus_kcl_mw?.[selectedBus.bus_id] ?? 0) > 0.25
-                    ? "text-red-400 font-bold"
-                    : "text-emerald-400"
+                    ? "text-red-600 dark:text-red-400 font-bold"
+                    : "text-emerald-700 dark:text-emerald-400 font-semibold"
                 }
               >
                 {(state.detection.bus_kcl_mw?.[selectedBus.bus_id] ?? 0).toFixed(4)} MW
