@@ -349,7 +349,14 @@ export function SingleLineDiagram({
             Chisinau-Est 110/10 kV SCADA Process Mimic
           </h2>
           <p className="text-[11px] text-[var(--ink-3)]">
-            Click any breaker coupling (<span className="font-mono text-[var(--ink-2)]">CB_*</span>) to switch or any equipment unit to inspect KCL &amp; voltage residuals.
+            Click any breaker (<span className="font-mono text-[var(--ink-2)]">CB_*</span>) to test switching or any unit to inspect KCL &amp; voltage residuals.
+          </p>
+          <p className="text-[10.5px] text-emerald-800 dark:text-emerald-400 font-medium mt-0.5">
+            {viewMode === "split"
+              ? "Split Diff: Shows true physical flow and highlights spoofed HMI values."
+              : viewMode === "physics"
+              ? "Physics: True physical pandapower AC power flow (ground truth)."
+              : "Wire HMI: Raw operator view from wire telemetry (affected by spoofing)."}
           </p>
         </div>
 
@@ -375,14 +382,27 @@ export function SingleLineDiagram({
           <div className="soc-pill flex items-center rounded-full p-0.5 text-[11px] font-medium">
             {(
               [
-                { id: "split", label: "Split Diff" },
-                { id: "physics", label: "Physics" },
-                { id: "hmi", label: "Wire HMI" },
-              ] as { id: DiagramMode; label: string }[]
+                {
+                  id: "split",
+                  label: "Split Diff",
+                  tip: "Compare true physical grid flow vs spoofed wire HMI measurements",
+                },
+                {
+                  id: "physics",
+                  label: "Physics",
+                  tip: "Show ground-truth AC power flow from pandapower",
+                },
+                {
+                  id: "hmi",
+                  label: "Wire HMI",
+                  tip: "Show raw telemetry received on the wire (can be spoofed)",
+                },
+              ] as { id: DiagramMode; label: string; tip: string }[]
             ).map((m) => (
               <button
                 key={m.id}
                 onClick={() => setViewMode(m.id)}
+                title={m.tip}
                 className={`px-3 py-1 rounded-full cursor-pointer transition ${
                   viewMode === m.id
                     ? "bg-[var(--bg-pill-active)] text-[var(--ink-1)] font-semibold shadow-2xs"
@@ -850,6 +870,10 @@ export function SingleLineDiagram({
               </span>
             </div>
           </div>
+
+          <p className="text-[10.5px] text-[var(--ink-3)] mb-2.5 leading-snug">
+            Rogue OPEN tests if Physics Guard blocks an unauthorized trip; Auth OPEN simulates approved maintenance.
+          </p>
 
           <div className="grid grid-cols-2 gap-2 text-xs">
             <button

@@ -77,12 +77,26 @@ export function TelemetryCharts({ state, topology, isDark }: TelemetryChartsProp
       {view === "charts" ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="soc-card-inner p-3.5">
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center justify-between mb-1.5">
               <span className="text-xs font-semibold text-[var(--ink-1)]">
                 Load Served, Solar PV &amp; Unsupplied (MW)
               </span>
               <span className="text-[11px] font-mono font-medium text-emerald-700 dark:text-emerald-400">
                 PV +{state?.kpis.pv_gen_mw.toFixed(2) ?? "0.00"} MW
+              </span>
+            </div>
+            <div className="flex items-center gap-3 text-[10px] text-[var(--ink-3)] mb-2">
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-emerald-700 dark:bg-emerald-500" />
+                Served
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-amber-600" />
+                Solar PV
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-red-600" />
+                Unsupplied
               </span>
             </div>
             <div className="h-40">
@@ -132,13 +146,27 @@ export function TelemetryCharts({ state, topology, isDark }: TelemetryChartsProp
           </div>
 
           <div className="soc-card-inner p-3.5">
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center justify-between mb-1.5">
               <span className="text-xs font-semibold text-[var(--ink-1)]">
                 ML IsolationForest &amp; Replay Signature
               </span>
               <span className="text-[11px] font-mono font-medium text-emerald-700 dark:text-emerald-400">
                 ML={state?.detection.ml_anomaly_score.toFixed(3) ?? "0.000"} · Rep=
                 {state?.detection.replay_score.toFixed(2) ?? "0.00"}
+              </span>
+            </div>
+            <div className="flex items-center gap-3 text-[10px] text-[var(--ink-3)] mb-2">
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-blue-600" />
+                ML Score
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-amber-600" />
+                Replay
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-3 border-t border-dashed border-[var(--ink-3)]" />
+                Thresholds
               </span>
             </div>
             <div className="h-40">

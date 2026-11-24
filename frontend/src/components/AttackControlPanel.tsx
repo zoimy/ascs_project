@@ -28,30 +28,35 @@ const SCENARIO_BUTTONS = [
   {
     kind: "FDI_MEASUREMENT",
     title: "False Data Injection",
+    desc: "Alters wire meter values to fake an overload",
     tag: "T0832",
     dot: "bg-amber-500",
   },
   {
     kind: "REPLAY_TELEMETRY",
     title: "Telemetry Replay",
+    desc: "Freezes old telemetry to blind the operator",
     tag: "T0856",
     dot: "bg-blue-500",
   },
   {
     kind: "ROGUE_BREAKER_CMD",
     title: "Rogue Breaker Trip",
+    desc: "Sends an unauthorized OPEN trip to cut power",
     tag: "T0855",
     dot: "bg-red-500",
   },
   {
     kind: "COORDINATED_BLIND_TRIP",
     title: "Coordinated Blind-Trip",
+    desc: "Spoofs HMI readings while tripping breakers",
     tag: "Multi-Stage",
     dot: "bg-red-600",
   },
   {
     kind: "BENIGN_OVERLOAD_FAULT",
     title: "Benign Physical Overload",
+    desc: "Real overload control test (no false alarm)",
     tag: "Control",
     dot: "bg-emerald-600",
   },
@@ -162,23 +167,35 @@ export function AttackControlPanel({ state, isDark, onTrigger }: AttackControlPa
 
         <div className="space-y-1.5">
           {SCENARIO_BUTTONS.map((btn) => {
-            const isActive = active.some((s) => s.attack_type === btn.kind);
+            const activeScenario = active.find((s) => s.attack_type === btn.kind);
+            const isActive = Boolean(activeScenario);
             return (
               <button
                 key={btn.kind}
                 onClick={() => onTrigger(btn.kind)}
-                className={`w-full text-left px-3 py-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between ${
+                className={`w-full text-left px-3 py-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2 ${
                   isActive
                     ? "bg-emerald-700/10 dark:bg-[#1a1d24] border-emerald-700/40 dark:border-emerald-500/45 text-[var(--ink-1)] font-semibold"
                     : "bg-[var(--bg-inset)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--ink-2)] hover:text-[var(--ink-1)]"
                 }`}
               >
-                <span className="flex items-center gap-2.5 text-xs font-medium">
-                  <span className={`h-2 w-2 rounded-full ${btn.dot}`} />
-                  {btn.title}
-                </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--ink-3)]">
-                  {isActive ? "ACTIVE" : btn.tag}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-medium">
+                    <span className={`h-2 w-2 rounded-full shrink-0 ${btn.dot}`} />
+                    <span className="truncate">{btn.title}</span>
+                  </div>
+                  <div className="text-[10.5px] text-[var(--ink-3)] mt-0.5 pl-4 leading-snug font-normal">
+                    {btn.desc}
+                  </div>
+                </div>
+                <span
+                  className={`text-[10px] font-mono px-2 py-0.5 rounded-full border shrink-0 ${
+                    isActive
+                      ? "bg-emerald-700/15 dark:bg-emerald-500/15 border-emerald-700/35 text-emerald-800 dark:text-emerald-300"
+                      : "bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--ink-3)]"
+                  }`}
+                >
+                  {activeScenario ? `ACTIVE · ${activeScenario.remaining_ticks}t` : btn.tag}
                 </span>
               </button>
             );

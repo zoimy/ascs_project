@@ -31,7 +31,7 @@
 cd backend
 uv venv --python 3.12 --allow-existing
 uv sync --extra dev
-uv run uvicorn src.api.app:app --host 0.0.0.0 --port 8000
+uv run uvicorn src.api.app:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 ### 2. Frontend (`pnpm`)

@@ -1,4 +1,5 @@
 import {
+  Gauge,
   Moon,
   Pause,
   Play,
@@ -51,12 +52,18 @@ export function HeaderBar({
     <header className="px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-header)]">
       {/* Context Strip */}
       <div className="soc-pill rounded-full px-1.5 py-1 flex flex-wrap items-center gap-1 text-[11px] tabular-nums">
-        <div className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs">
+        <div
+          className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs"
+          title="Simulated 110/10 kV radial feeder topology"
+        >
           <span className="text-[var(--ink-3)]">Feeder</span>
           <span className="text-[var(--ink-1)] font-medium">Chisinau-Est 110/10kV</span>
         </div>
 
-        <div className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs">
+        <div
+          className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs"
+          title="Live WebSocket stream & telemetry transport mode"
+        >
           <span
             className={`h-2 w-2 rounded-full ${
               wsConnected ? "bg-emerald-600 dark:bg-emerald-500" : "bg-red-500"
@@ -68,7 +75,10 @@ export function HeaderBar({
           </span>
         </div>
 
-        <div className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs">
+        <div
+          className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs"
+          title="Simulated grid time (5 min per tick)"
+        >
           <span className="text-[var(--ink-3)]">Clock</span>
           <span className="font-mono text-[var(--ink-1)] font-medium">
             {state?.sim_time_str ?? "--:--"}
@@ -76,7 +86,10 @@ export function HeaderBar({
           <span className="text-[var(--ink-3)] font-mono">#{state?.tick ?? 0}</span>
         </div>
 
-        <div className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs">
+        <div
+          className="px-3 py-1 rounded-full bg-[var(--bg-card)] flex items-center gap-1.5 shadow-2xs"
+          title="Current Physics + ML detector status"
+        >
           <span className="text-[var(--ink-3)]">Guard</span>
           <span
             className={`font-medium font-mono ${
@@ -93,6 +106,7 @@ export function HeaderBar({
         {hasOpenFeederBreaker && (
           <button
             onClick={() => onControl("restore_breakers")}
+            title="Clear active faults and re-close all open feeder breakers"
             className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border border-amber-600/35 bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer transition"
           >
             <Wrench className="h-3.5 w-3.5" /> Restore Grid
@@ -101,6 +115,11 @@ export function HeaderBar({
 
         <button
           onClick={() => onControl("set_defense", { defense_armed: !armed })}
+          title={
+            armed
+              ? "Physics Guard is armed and blocks unauthorized breaker trips. Click to bypass and test unprotected impact."
+              : "Defense is bypassed — attacks will trip real breakers. Click to re-arm."
+          }
           className={`flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-medium transition cursor-pointer ${
             armed
               ? "soc-btn-forest"
@@ -119,13 +138,20 @@ export function HeaderBar({
         </button>
 
         {/* Speed Selector */}
-        <div className="soc-pill flex items-center rounded-full p-0.5 text-[11px] font-mono">
+        <div
+          className="soc-pill flex items-center rounded-full p-0.5 pl-2.5 text-[11px] font-mono gap-0.5"
+          title="Simulation tick speed"
+        >
+          <span className="flex items-center gap-1 text-[10px] font-sans font-medium text-[var(--ink-3)] mr-1">
+            <Gauge className="h-3 w-3" /> Speed
+          </span>
           {SPEED_OPTIONS.map((opt) => {
             const active = Math.abs(speedHz - opt.hz) < 0.15;
             return (
               <button
                 key={opt.label}
                 onClick={() => onControl("set_speed", { speed_hz: opt.hz })}
+                title={`Set simulation speed to ${opt.label}`}
                 className={`px-2.5 py-1 rounded-full cursor-pointer transition ${
                   active
                     ? "bg-[var(--bg-pill-active)] text-[var(--ink-1)] font-semibold shadow-2xs"
@@ -139,25 +165,33 @@ export function HeaderBar({
         </div>
 
         {/* Transport Controls */}
-        <div className="soc-pill flex items-center rounded-full p-0.5">
+        <div className="soc-pill flex items-center rounded-full p-0.5 gap-0.5">
           <button
             onClick={() => onControl(running ? "pause" : "play")}
-            className="p-1.5 rounded-full hover:bg-[var(--bg-pill-active)] text-[var(--ink-2)] hover:text-[var(--ink-1)] cursor-pointer transition"
-            title={running ? "Pause simulation" : "Play simulation"}
+            className="px-2.5 py-1 rounded-full hover:bg-[var(--bg-pill-active)] text-[var(--ink-2)] hover:text-[var(--ink-1)] cursor-pointer transition text-[11px] font-medium flex items-center gap-1"
+            title={running ? "Pause simulation loop" : "Resume simulation loop"}
           >
-            {running ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            {running ? (
+              <>
+                <Pause className="h-3.5 w-3.5" /> Pause
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5" /> Resume
+              </>
+            )}
           </button>
           <button
             onClick={() => onControl("step")}
             className="p-1.5 rounded-full hover:bg-[var(--bg-pill-active)] text-[var(--ink-2)] hover:text-[var(--ink-1)] cursor-pointer transition"
-            title="Step 1 tick"
+            title="Advance simulation by 1 tick"
           >
             <SkipForward className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => onControl("reset")}
             className="p-1.5 rounded-full hover:bg-[var(--bg-pill-active)] text-[var(--ink-2)] hover:text-[var(--ink-1)] cursor-pointer transition"
-            title="Reset twin"
+            title="Reset simulation to tick #1"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
@@ -166,10 +200,18 @@ export function HeaderBar({
         {/* Light / Dark Theme Toggle */}
         <button
           onClick={onToggleTheme}
-          className="soc-btn-outline h-8 w-8 rounded-full flex items-center justify-center cursor-pointer transition"
+          className="soc-btn-outline px-3 py-1.5 rounded-full flex items-center gap-1.5 text-xs font-medium cursor-pointer transition"
           title={isDark ? "Switch to Light (Donezo) theme" : "Switch to Dark theme"}
         >
-          {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          {isDark ? (
+            <>
+              <Sun className="h-3.5 w-3.5" /> Light
+            </>
+          ) : (
+            <>
+              <Moon className="h-3.5 w-3.5" /> Dark
+            </>
+          )}
         </button>
       </div>
     </header>

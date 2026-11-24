@@ -208,25 +208,33 @@ export function GridHealthPanel({ state, isDark }: GridHealthPanelProps) {
         <div className="space-y-2.5 text-[11px]">
           {[
             {
-              label: "WLS χ² Stat",
+              label: "Physics Fit (WLS χ²)",
+              hint: "Alert > 65",
+              tooltip: "Weighted least-squares check across all voltages, currents, and power flows",
               value: det ? det.chi2_stat.toFixed(1) : "0.0",
               pct: chiPct,
               color: chiPct > 75 ? "bg-red-600 dark:bg-red-500" : "bg-emerald-700 dark:bg-emerald-500",
             },
             {
-              label: "Max KCL ΔP",
+              label: "Node Balance (KCL ΔP)",
+              hint: "Alert > 0.26 MW",
+              tooltip: "Kirchhoff power-in vs power-out mismatch at substations",
               value: `${det ? det.max_kcl_mw.toFixed(3) : "0.000"} MW`,
               pct: kclPct,
               color: kclPct > 52 ? "bg-amber-500" : "bg-emerald-700 dark:bg-emerald-500",
             },
             {
               label: "Replay Match",
+              hint: "Alert > 50%",
+              tooltip: "Detects frozen or replayed telemetry streams with unnatural noise floor",
               value: `${repPct.toFixed(0)}%`,
               pct: repPct,
               color: repPct > 45 ? "bg-red-600 dark:bg-red-500" : "bg-emerald-600",
             },
             {
-              label: "IsolationForest",
+              label: "ML Anomaly (IF)",
+              hint: "Clean baseline",
+              tooltip: "IsolationForest score trained only on clean normal grid operation",
               value: det ? det.ml_anomaly_score.toFixed(3) : "0.000",
               pct: mlNorm,
               color:
@@ -235,10 +243,13 @@ export function GridHealthPanel({ state, isDark }: GridHealthPanelProps) {
                   : "bg-emerald-600",
             },
           ].map((item) => (
-            <div key={item.label}>
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-[var(--ink-2)]">{item.label}</span>
-                <span className="font-mono font-medium text-[var(--ink-1)]">{item.value}</span>
+            <div key={item.label} title={item.tooltip}>
+              <div className="flex items-center justify-between mb-1 gap-2">
+                <div className="min-w-0">
+                  <span className="text-[var(--ink-2)] font-medium">{item.label}</span>
+                  <span className="ml-1.5 text-[9.5px] text-[var(--ink-3)]">{item.hint}</span>
+                </div>
+                <span className="font-mono font-medium text-[var(--ink-1)] shrink-0">{item.value}</span>
               </div>
               <div className="h-2 w-full rounded-full bg-[#e5e7eb] dark:bg-[#1e2027] overflow-hidden">
                 <div
