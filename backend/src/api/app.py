@@ -21,8 +21,9 @@ REPORT_PATH = Path(__file__).resolve().parents[2] / "benchmark_report.json"
 
 
 class SimControlReq(BaseModel):
-    action: Literal["play", "pause", "step", "reset", "set_speed", "set_defense", "restore_breakers"]
+    action: Literal["play", "pause", "step", "reset", "set_speed", "set_defense", "set_flisr", "restore_breakers"]
     defense_armed: bool | None = None
+    flisr_enabled: bool | None = None
     speed_hz: float | None = None
     start_hour: float | None = None
 
@@ -168,6 +169,8 @@ async def control_sim(req: SimControlReq) -> dict[str, Any]:
         eng.running = False
     elif req.action == "set_defense" and req.defense_armed is not None:
         eng.defense_armed = req.defense_armed
+    elif req.action == "set_flisr" and req.flisr_enabled is not None:
+        eng.flisr_enabled = req.flisr_enabled
     elif req.action == "set_speed" and req.speed_hz is not None:
         hz = max(0.3, min(4.0, req.speed_hz))
         eng.tick_interval_sec = 1.0 / hz

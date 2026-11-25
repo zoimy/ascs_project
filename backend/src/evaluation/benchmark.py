@@ -51,6 +51,7 @@ def _run_episode(
     seed: int,
     detector: HybridPhysicsAnomalyDetector,
     defense_armed: bool,
+    flisr_enabled: bool = False,
 ) -> tuple[float, list[tuple[int, bool, bool, str]], int]:
     """Run a single deterministic SimPy episode with defense_armed=True/False."""
     bus = TelemetryBus(enable_mqtt_probe=False)
@@ -59,6 +60,7 @@ def _run_episode(
         start_hour=start_hour,
         detector=detector,
         telemetry_bus=bus,
+        flisr_enabled=flisr_enabled,
     )
     engine.defense_armed = defense_armed
     engine.detector.reset_runtime_state()
@@ -264,6 +266,82 @@ def run_sealed_benchmark(master_seed: int = 2026, save_path: Path | None = None)
         save_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     return report
+
+
+def run_flisr_comparison(master_seed: int = 2026) -> dict[str, Any]:
+    """Compare MWh shed with FLISR disabled vs. enabled across unblocked feeder lateral trips."""
+    detector = HybridPhysicsAnomalyDetector(random_state=master_seed)
+    detector.fit_clean_baseline(num_ticks=240, seed=master_seed + 600)
+
+    scenarios = [
+        (
+            AttackScenario(
+                "flisr_heat_trip",
+                "Feeder A Heating Lateral Trip (Backfeed via CB_TIE_AB)",
+                AttackType.ROGUE_BREAKER_CMD,
+                start_tick=10,
+                duration_ticks=14,
+                target_assets=["CB_HEAT"],
+                params={"breakers": ["CB_HEAT"]},
+            ),
+            30,
+            2.0,
+        ),
+        (
+            AttackScenario(
+                "flisr_telecom_trip",
+                "Feeder B Telecom Lateral Trip (Backfeed via CB_TIE_AB)",
+                AttackType.ROGUE_BREAKER_CMD,
+                start_tick=10,
+                duration_ticks=14,
+                target_assets=["CB_TELECOM"],
+                params={"breakers": ["CB_TELECOM"]},
+            ),
+            30,
+            10.0,
+        ),
+    ]
+
+    total_without = 0.0
+    total_with = 0.0
+    per_scenario: list[dict[str, Any]] = []
+
+    for idx, (sc, ep_ticks, start_hr) in enumerate(scenarios):
+        ep_seed = master_seed + idx * 23
+        mwh_no_flisr, _, _ = _run_episode(
+            scenario=sc,
+            episode_ticks=ep_ticks,
+            start_hour=start_hr,
+            seed=ep_seed,
+            detector=detector,
+            defense_armed=False,
+            flisr_enabled=False,
+        )
+        mwh_with_flisr, _, _ = _run_episode(
+            scenario=sc,
+            episode_ticks=ep_ticks,
+            start_hour=start_hr,
+            seed=ep_seed,
+            detector=detector,
+            defense_armed=False,
+            flisr_enabled=True,
+        )
+        total_without += mwh_no_flisr
+        total_with += mwh_with_flisr
+        per_scenario.append({
+            "scenario_id": sc.scenario_id,
+            "name": sc.name,
+            "mwh_shed_without_flisr": round(mwh_no_flisr, 4),
+            "mwh_shed_with_flisr": round(mwh_with_flisr, 4),
+            "mwh_saved_by_flisr": round(max(0.0, mwh_no_flisr - mwh_with_flisr), 4),
+        })
+
+    return {
+        "mwh_shed_without_flisr": round(total_without, 4),
+        "mwh_shed_with_flisr": round(total_with, 4),
+        "mwh_saved_by_flisr": round(max(0.0, total_without - total_with), 4),
+        "scenarios": per_scenario,
+    }
 
 
 def _print_scorecard(report: dict[str, Any]) -> None:
