@@ -7,6 +7,7 @@ visibility into the sealed suite.
 
 from __future__ import annotations
 
+import argparse
 import json
 import statistics
 from dataclasses import asdict, dataclass
@@ -14,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from src.attacks.sealed_library import get_sealed_benchmark_suite
+from src.attacks.sealed_library import get_sealed_benchmark_suite, load_scenarios_from_json
 from src.attacks.taxonomy import AttackScenario, AttackType
 from src.config import SETTINGS
 from src.detector.anomaly_model import HybridPhysicsAnomalyDetector
@@ -79,13 +80,21 @@ def _run_episode(
     return mwh_shed, tick_records, blocked
 
 
-def run_sealed_benchmark(master_seed: int = 2026, save_path: Path | None = None) -> dict[str, Any]:
+def run_sealed_benchmark(
+    master_seed: int = 2026,
+    save_path: Path | None = None,
+    suite_path: Path | None = None,
+) -> dict[str, Any]:
     """Run paired A/B evaluation across the complete sealed attack + benign suite."""
     # Train detector strictly on clean baseline (zero attack data)
     detector = HybridPhysicsAnomalyDetector(random_state=master_seed)
     detector.fit_clean_baseline(num_ticks=360, seed=master_seed + 500)
 
-    suite = get_sealed_benchmark_suite(master_seed=master_seed)
+    suite = (
+        load_scenarios_from_json(suite_path)
+        if suite_path is not None
+        else get_sealed_benchmark_suite(master_seed=master_seed)
+    )
     scenario_results: list[ScenarioBenchmarkResult] = []
 
     for idx, (scenario, ep_ticks, start_hr) in enumerate(suite):
@@ -289,6 +298,20 @@ def _print_scorecard(report: dict[str, Any]) -> None:
 
 
 if __name__ == "__main__":
-    out_file = Path(__file__).resolve().parents[2] / "benchmark_report.json"
-    res = run_sealed_benchmark(master_seed=2026, save_path=out_file)
+    parser = argparse.ArgumentParser(description="Run paired A/B sealed OT/SCADA benchmark.")
+    parser.add_argument("--seed", type=int, default=2026, help="Master random seed (default: 2026)")
+    parser.add_argument(
+        "--suite",
+        type=Path,
+        default=None,
+        help="Optional path to an external judge-supplied JSON scenario suite.",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path(__file__).resolve().parents[2] / "benchmark_report.json",
+        help="Output path for the JSON benchmark report.",
+    )
+    args = parser.parse_args()
+    res = run_sealed_benchmark(master_seed=args.seed, save_path=args.out, suite_path=args.suite)
     _print_scorecard(res)
