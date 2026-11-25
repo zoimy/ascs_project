@@ -53,6 +53,9 @@ def _run_episode(
     detector: HybridPhysicsAnomalyDetector,
     defense_armed: bool,
     flisr_enabled: bool = False,
+    detector_mode: str = "hybrid",
+    z_threshold_override: float | None = None,
+    ml_threshold_override: float | None = None,
 ) -> tuple[float, list[tuple[int, bool, bool, str]], int]:
     """Run a single deterministic SimPy episode with defense_armed=True/False."""
     bus = TelemetryBus(enable_mqtt_probe=False)
@@ -64,6 +67,9 @@ def _run_episode(
         flisr_enabled=flisr_enabled,
     )
     engine.defense_armed = defense_armed
+    engine.detector_mode = detector_mode
+    engine.z_threshold_override = z_threshold_override
+    engine.ml_threshold_override = ml_threshold_override
     engine.detector.reset_runtime_state()
     if scenario.attack_type != AttackType.NONE:
         engine.add_scenario(scenario)
@@ -350,6 +356,160 @@ def run_flisr_comparison(master_seed: int = 2026) -> dict[str, Any]:
         "mwh_shed_with_flisr": round(total_with, 4),
         "mwh_saved_by_flisr": round(max(0.0, total_without - total_with), 4),
         "scenarios": per_scenario,
+    }
+
+
+def run_ablation_benchmark(master_seed: int = 2026) -> dict[str, Any]:
+    """Compare Physics-only vs. ML-only vs. Hybrid Physics+ML and run a ROC threshold sweep."""
+    detector = HybridPhysicsAnomalyDetector(random_state=master_seed, run_wls=False)
+    detector.fit_clean_baseline(num_ticks=240, seed=master_seed + 700)
+
+    ablation_suite = [
+        (
+            AttackScenario(
+                "abl_fdi_ramp",
+                "Slow-Ramp FDI on Feeder A",
+                AttackType.FDI_MEASUREMENT,
+                start_tick=10,
+                duration_ticks=12,
+                target_assets=["L_FA_HEAD"],
+                params={"mode": "slow_ramp_fdi", "max_scale": 1.38, "ramp_ticks": 8},
+            ),
+            28,
+            10.0,
+        ),
+        (
+            AttackScenario(
+                "abl_fdi_coord",
+                "Coordinated P/Q/I Scale on Feeder A",
+                AttackType.FDI_MEASUREMENT,
+                start_tick=10,
+                duration_ticks=12,
+                target_assets=["L_FA_HEAD"],
+                params={"mode": "coordinated_pqi_scale", "scale": 1.32},
+            ),
+            28,
+            11.0,
+        ),
+        (
+            AttackScenario(
+                "abl_replay",
+                "RTU-FA 4-Tick Replay",
+                AttackType.REPLAY_TELEMETRY,
+                start_tick=10,
+                duration_ticks=12,
+                target_assets=["RTU-FA"],
+                params={"target_rtus": ["RTU-FA"], "lookback_ticks": 6, "loop_window": 4},
+            ),
+            28,
+            12.0,
+        ),
+        (
+            AttackScenario(
+                "abl_rogue_cb",
+                "Rogue Breaker Trip CB_FA",
+                AttackType.ROGUE_BREAKER_CMD,
+                start_tick=10,
+                duration_ticks=12,
+                target_assets=["CB_FA"],
+                params={"breakers": ["CB_FA"]},
+            ),
+            28,
+            9.5,
+        ),
+        (
+            AttackScenario(
+                "abl_ctrl_clean",
+                "Benign Morning Ramp Control",
+                AttackType.NONE,
+                start_tick=0,
+                duration_ticks=0,
+                target_assets=[],
+                params={},
+            ),
+            28,
+            8.5,
+        ),
+    ]
+
+    modes_summary: dict[str, dict[str, Any]] = {}
+    for mode in ("physics_only", "ml_only", "hybrid"):
+        detected_count = 0
+        cyber_count = 0
+        tp_ticks = fp_ticks = fn_ticks = tn_ticks = 0
+        latencies: list[int] = []
+        for idx, (sc, ep_ticks, start_hr) in enumerate(ablation_suite):
+            _, records, _ = _run_episode(
+                scenario=sc,
+                episode_ticks=ep_ticks,
+                start_hour=start_hr,
+                seed=master_seed + idx * 19,
+                detector=detector,
+                defense_armed=True,
+                detector_mode=mode,
+            )
+            first_det: int | None = None
+            if sc.is_cyber_attack:
+                cyber_count += 1
+            for t, gt, pred, _ in records:
+                if gt:
+                    if pred:
+                        tp_ticks += 1
+                        if first_det is None:
+                            first_det = t
+                    else:
+                        fn_ticks += 1
+                else:
+                    if pred:
+                        fp_ticks += 1
+                    else:
+                        tn_ticks += 1
+            if sc.is_cyber_attack and first_det is not None:
+                detected_count += 1
+                latencies.append(first_det - sc.start_tick)
+
+        sc_tpr = detected_count / max(1, cyber_count)
+        tick_tpr = tp_ticks / max(1, tp_ticks + fn_ticks)
+        fpr = fp_ticks / max(1, fp_ticks + tn_ticks)
+        modes_summary[mode] = {
+            "scenario_tpr": round(sc_tpr, 4),
+            "tick_tpr": round(tick_tpr, 4),
+            "fpr": round(fpr, 4),
+            "mean_latency_ticks": round(statistics.mean(latencies), 3) if latencies else None,
+        }
+
+    # ROC threshold sweep on z_threshold (hybrid mode)
+    roc_sweep: list[dict[str, Any]] = []
+    for z_thresh in (2.5, 3.5, 4.6, 6.0, 8.0):
+        tp_t = fp_t = fn_t = tn_t = 0
+        for idx, (sc, ep_ticks, start_hr) in enumerate(ablation_suite):
+            _, records, _ = _run_episode(
+                scenario=sc,
+                episode_ticks=ep_ticks,
+                start_hour=start_hr,
+                seed=master_seed + idx * 19,
+                detector=detector,
+                defense_armed=True,
+                detector_mode="hybrid",
+                z_threshold_override=z_thresh,
+            )
+            for _, gt, pred, _ in records:
+                if gt:
+                    tp_t += int(pred)
+                    fn_t += int(not pred)
+                else:
+                    fp_t += int(pred)
+                    tn_t += int(not pred)
+        roc_sweep.append({
+            "z_threshold": z_thresh,
+            "tick_tpr": round(tp_t / max(1, tp_t + fn_t), 4),
+            "fpr": round(fp_t / max(1, fp_t + tn_t), 4),
+        })
+
+    return {
+        "master_seed": master_seed,
+        "modes": modes_summary,
+        "roc_sweep": roc_sweep,
     }
 
 
