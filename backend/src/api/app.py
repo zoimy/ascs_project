@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from src.attacks.taxonomy import AttackType, GRIDATTACKSIM_TAXONOMY
-from src.evaluation.benchmark import run_sealed_benchmark
+from src.evaluation.benchmark import run_ab_live_comparison, run_sealed_benchmark
 from src.grid.topology_meta import LINE_BY_BREAKER, export_topology_dict
 from src.sim.engine import DigitalTwinEngine
 
@@ -30,6 +30,17 @@ class SimControlReq(BaseModel):
 
 class BenchmarkRunReq(BaseModel):
     seed: int = 2026
+
+
+class AbRunReq(BaseModel):
+    kind: Literal[
+        "COORDINATED_BLIND_TRIP",
+        "ROGUE_BREAKER_CMD",
+        "FDI_MEASUREMENT",
+        "REPLAY_TELEMETRY",
+    ] = "COORDINATED_BLIND_TRIP"
+    seed: int = 2026
+    ticks: int = 20
 
 
 class BreakerCommandReq(BaseModel):
@@ -262,6 +273,15 @@ async def run_benchmark(req: BenchmarkRunReq | None = Body(default=None)) -> dic
     report = await asyncio.to_thread(run_sealed_benchmark, seed, REPORT_PATH)
     rt.latest_benchmark = report
     return {"available": True, "report": report}
+
+
+@app.post("/api/ab/run")
+async def run_ab_split(req: AbRunReq | None = Body(default=None)) -> dict[str, Any]:
+    r = req if req is not None else AbRunReq()
+    try:
+        return await asyncio.to_thread(run_ab_live_comparison, r.kind, r.seed, r.ticks)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.websocket("/ws/telemetry")

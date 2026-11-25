@@ -273,6 +273,16 @@ export function SingleLineDiagram({
       };
 
   const affected = new Set(state.detection.affected_assets);
+  const spoofedLineCount = Object.values(state.lines).filter(
+    (l) =>
+      l.true_closed !== l.obs_closed ||
+      Math.abs(l.true_p_from_mw - l.obs_p_from_mw) > 0.12 ||
+      Math.abs(l.true_i_from_ka - l.obs_i_from_ka) > 0.015
+  ).length;
+  const spoofedBusCount = Object.values(state.buses).filter(
+    (b) => Math.abs(b.true_vm_pu - b.obs_vm_pu) > 0.015
+  ).length;
+  const totalDiscrepancies = spoofedLineCount + spoofedBusCount;
   const b0State = state.buses["B0_110kV_Moldelectrica"];
   const b1State = state.buses["B1_10kV_Chisinau_Est"];
   const b1Vm = b1State ? (viewMode === "hmi" ? b1State.obs_vm_pu : b1State.true_vm_pu) : 1.0;
@@ -356,8 +366,21 @@ export function SingleLineDiagram({
               ? "Split Diff: Shows true physical flow and highlights spoofed HMI values."
               : viewMode === "physics"
               ? "Physics: True physical pandapower AC power flow (ground truth)."
-              : "Wire HMI: Raw operator view from wire telemetry (affected by spoofing)."}
+              : "What the HMI Sees (Wire): Raw operator view from wire telemetry (vulnerable to spoofing/replay)."}
           </p>
+          {totalDiscrepancies > 0 && (
+            <div className="mt-1.5 inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-amber-500/12 border border-amber-500/35 text-[10.5px] text-amber-800 dark:text-amber-300 font-medium">
+              <span>
+                HMI Blindness Active: {totalDiscrepancies} channel{totalDiscrepancies > 1 ? "s" : ""} diverging between Wire HMI and True Physics
+              </span>
+              <button
+                onClick={() => setViewMode(viewMode === "hmi" ? "physics" : "hmi")}
+                className="underline font-semibold cursor-pointer"
+              >
+                {viewMode === "hmi" ? "Reveal True Physics" : "Preview Blind HMI"}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
