@@ -11,6 +11,7 @@ import {
   YAxis,
 } from "recharts";
 import type { BenchmarkReport } from "../types";
+import { AbSplitView } from "./AbSplitView";
 
 interface BenchmarkViewProps {
   report: BenchmarkReport | null;
@@ -41,6 +42,72 @@ export function BenchmarkView({ report, running, isDark, onRunBenchmark }: Bench
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const handleDownloadCsv = () => {
+    if (!report) return;
+    const header = [
+      "scenario_id",
+      "name",
+      "attack_type",
+      "is_cyber_attack",
+      "detected",
+      "detection_latency_ticks",
+      "tp_ticks",
+      "fp_ticks",
+      "fn_ticks",
+      "tn_ticks",
+      "mwh_shed_no_detector",
+      "mwh_shed_with_detector",
+      "mwh_saved",
+      "blocked_commands",
+    ];
+    const rows = report.scenarios.map((sc) =>
+      [
+        sc.scenario_id,
+        `"${sc.name.replace(/"/g, '""')}"`,
+        sc.attack_type,
+        sc.is_cyber_attack,
+        sc.detected,
+        sc.detection_latency_ticks ?? "",
+        sc.tp_ticks,
+        sc.fp_ticks,
+        sc.fn_ticks ?? 0,
+        sc.tn_ticks ?? 0,
+        sc.mwh_shed_no_detector,
+        sc.mwh_shed_with_detector,
+        sc.mwh_saved,
+        sc.blocked_commands,
+      ].join(",")
+    );
+    const csv = [header.join(","), ...rows].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `benchmark_report_seed_${report.master_seed}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const confusionByAttack = report
+    ? Object.keys(report.per_attack_type).map((atype) => {
+        const subset = report.scenarios.filter((sc) => sc.attack_type === atype);
+        const tp = subset.reduce((acc, sc) => acc + sc.tp_ticks, 0);
+        const fp = subset.reduce((acc, sc) => acc + sc.fp_ticks, 0);
+        const fn = subset.reduce((acc, sc) => acc + (sc.fn_ticks ?? 0), 0);
+        const tn = subset.reduce((acc, sc) => acc + (sc.tn_ticks ?? 0), 0);
+        const m = report.per_attack_type[atype];
+        return {
+          attackType: atype,
+          tp,
+          fp,
+          fn,
+          tn,
+          meanLat: m.mean_latency_ticks,
+          maxLat: m.max_latency_ticks,
+        };
+      })
+    : [];
 
   const protectionPct = s?.load_protection_pct ?? 0;
   const arcLen = Math.PI * 64;
@@ -81,12 +148,20 @@ export function BenchmarkView({ report, running, isDark, onRunBenchmark }: Bench
           </div>
 
           {report && (
-            <button
-              onClick={handleDownloadJson}
-              className="soc-btn-outline flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" /> Export JSON
-            </button>
+            <>
+              <button
+                onClick={handleDownloadJson}
+                className="soc-btn-outline flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" /> Export JSON
+              </button>
+              <button
+                onClick={handleDownloadCsv}
+                className="soc-btn-outline flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" /> Export CSV
+              </button>
+            </>
           )}
 
           <button
@@ -106,6 +181,8 @@ export function BenchmarkView({ report, running, isDark, onRunBenchmark }: Bench
           </button>
         </div>
       </div>
+
+      <AbSplitView />
 
       {!report || !s ? (
         <div className="soc-card p-10 text-center text-[var(--ink-3)] text-sm">
@@ -263,6 +340,42 @@ export function BenchmarkView({ report, running, isDark, onRunBenchmark }: Bench
                 </tbody>
               </table>
             </div>
+          </div>
+
+          <div className="soc-card p-5 overflow-x-auto">
+            <h3 className="text-[14px] font-semibold text-[var(--ink-1)] mb-3">
+              Per-Attack Confusion Matrix &amp; Latency Breakdown
+            </h3>
+            <table className="w-full text-xs text-left">
+              <thead className="text-[10px] uppercase tracking-wider text-[var(--ink-3)] border-b border-[var(--border-subtle)]">
+                <tr>
+                  <th className="py-2 pr-2">Attack Type</th>
+                  <th className="py-2 px-2">TP Ticks</th>
+                  <th className="py-2 px-2">FP Ticks</th>
+                  <th className="py-2 px-2">FN Ticks</th>
+                  <th className="py-2 px-2">TN Ticks</th>
+                  <th className="py-2 px-2">Mean Latency</th>
+                  <th className="py-2 pl-2">Max Latency</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)] font-mono">
+                {confusionByAttack.map((row) => (
+                  <tr key={row.attackType}>
+                    <td className="py-2 pr-2 text-[var(--ink-1)] font-sans font-medium">{row.attackType}</td>
+                    <td className="py-2 px-2 text-emerald-700 dark:text-emerald-400 font-semibold">{row.tp}</td>
+                    <td className="py-2 px-2 text-red-600 dark:text-red-400">{row.fp}</td>
+                    <td className="py-2 px-2 text-amber-600 dark:text-amber-400">{row.fn}</td>
+                    <td className="py-2 px-2 text-[var(--ink-2)]">{row.tn}</td>
+                    <td className="py-2 px-2 text-[var(--ink-2)]">
+                      {row.meanLat !== null ? `${row.meanLat} t` : "-"}
+                    </td>
+                    <td className="py-2 pl-2 text-[var(--ink-2)]">
+                      {row.maxLat !== null ? `${row.maxLat} t` : "-"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
 
           <div className="soc-card p-5 overflow-x-auto">

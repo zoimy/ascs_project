@@ -15,7 +15,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from src.attacks.sealed_library import get_sealed_benchmark_suite, load_scenarios_from_json
+from src.attacks.sealed_library import (
+    build_public_demo_scenario,
+    get_sealed_benchmark_suite,
+    load_scenarios_from_json,
+)
 from src.attacks.taxonomy import AttackScenario, AttackType
 from src.config import SETTINGS
 from src.detector.anomaly_model import HybridPhysicsAnomalyDetector
@@ -350,6 +354,95 @@ def run_flisr_comparison(master_seed: int = 2026) -> dict[str, Any]:
         "mwh_shed_with_flisr": round(total_with, 4),
         "mwh_saved_by_flisr": round(max(0.0, total_without - total_with), 4),
         "scenarios": per_scenario,
+    }
+
+
+def run_ab_live_comparison(
+    kind: str = "COORDINATED_BLIND_TRIP",
+    seed: int = 2026,
+    ticks: int = 20,
+) -> dict[str, Any]:
+    """Run an attack simultaneously on two synced twins: Unprotected SCADA vs. Physics-Guarded Twin."""
+    detector_a = HybridPhysicsAnomalyDetector(random_state=seed)
+    detector_a.fit_clean_baseline(num_ticks=240, seed=seed + 800)
+    detector_b = HybridPhysicsAnomalyDetector(random_state=seed)
+    detector_b.scaler = detector_a.scaler
+    detector_b.model = detector_a.model
+    detector_b.ml_threshold = detector_a.ml_threshold
+    detector_b.is_fitted = True
+
+    bus_a = TelemetryBus(enable_mqtt_probe=False)
+    bus_b = TelemetryBus(enable_mqtt_probe=False)
+    twin_unprotected = DigitalTwinEngine(seed=seed, start_hour=10.0, detector=detector_a, telemetry_bus=bus_a)
+    twin_protected = DigitalTwinEngine(seed=seed, start_hour=10.0, detector=detector_b, telemetry_bus=bus_b)
+    twin_unprotected.defense_armed = False
+    twin_protected.defense_armed = True
+
+    attack_tick = 4
+    sc_a = build_public_demo_scenario(kind, current_tick=attack_tick)
+    sc_b = build_public_demo_scenario(kind, current_tick=attack_tick)
+    if sc_a is None or sc_b is None:
+        raise ValueError(f"Unsupported A/B comparison attack kind: '{kind}'")
+    twin_unprotected.add_scenario(sc_a)
+    twin_protected.add_scenario(sc_b)
+
+    frames: list[dict[str, Any]] = []
+    hosp_blackout_unprot = 0
+    hosp_blackout_prot = 0
+
+    for _ in range(max(8, min(60, ticks))):
+        st_a = twin_unprotected.step_once()
+        st_b = twin_protected.step_once()
+
+        hosp_a = bool(st_a["buses"]["B3_10kV_Spital_Regional"]["energized"])
+        hosp_b = bool(st_b["buses"]["B3_10kV_Spital_Regional"]["energized"])
+        if not hosp_a:
+            hosp_blackout_unprot += 1
+        if not hosp_b:
+            hosp_blackout_prot += 1
+
+        mwh_a = float(st_a["kpis"]["cumulative_mwh_shed"])
+        mwh_b = float(st_b["kpis"]["cumulative_mwh_shed"])
+        frames.append({
+            "tick": st_a["tick"],
+            "sim_time_str": st_a["sim_time_str"],
+            "unprotected": {
+                "hospital_energized": hosp_a,
+                "cb_fa_closed": bool(st_a["lines"]["L_FA_HEAD"]["true_closed"]),
+                "cb_fb_closed": bool(st_a["lines"]["L_FB_HEAD"]["true_closed"]),
+                "unsupplied_mw": st_a["kpis"]["unsupplied_mw"],
+                "total_served_mw": st_a["kpis"]["total_served_mw"],
+                "cumulative_mwh_shed": mwh_a,
+            },
+            "protected": {
+                "hospital_energized": hosp_b,
+                "cb_fa_closed": bool(st_b["lines"]["L_FA_HEAD"]["true_closed"]),
+                "cb_fb_closed": bool(st_b["lines"]["L_FB_HEAD"]["true_closed"]),
+                "unsupplied_mw": st_b["kpis"]["unsupplied_mw"],
+                "total_served_mw": st_b["kpis"]["total_served_mw"],
+                "cumulative_mwh_shed": mwh_b,
+                "blocked_commands_total": st_b["kpis"]["blocked_commands_total"],
+                "is_alert": bool(st_b["detection"]["is_alert"]),
+                "predicted_attack": st_b["detection"]["predicted_attack"],
+            },
+            "mwh_saved_so_far": round(max(0.0, mwh_a - mwh_b), 4),
+        })
+
+    final_a = frames[-1]["unprotected"]["cumulative_mwh_shed"] if frames else 0.0
+    final_b = frames[-1]["protected"]["cumulative_mwh_shed"] if frames else 0.0
+    return {
+        "kind": kind,
+        "seed": seed,
+        "ticks": len(frames),
+        "summary": {
+            "mwh_shed_unprotected": round(final_a, 4),
+            "mwh_shed_protected": round(final_b, 4),
+            "mwh_saved": round(max(0.0, final_a - final_b), 4),
+            "hospital_blackout_ticks_unprotected": hosp_blackout_unprot,
+            "hospital_blackout_ticks_protected": hosp_blackout_prot,
+            "blocked_commands": frames[-1]["protected"]["blocked_commands_total"] if frames else 0,
+        },
+        "frames": frames,
     }
 
 

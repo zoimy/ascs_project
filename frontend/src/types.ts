@@ -262,9 +262,51 @@ export interface BenchmarkReport {
     detection_latency_ticks: number | null;
     tp_ticks: number;
     fp_ticks: number;
+    fn_ticks?: number;
+    tn_ticks?: number;
     mwh_shed_no_detector: number;
     mwh_shed_with_detector: number;
     mwh_saved: number;
     blocked_commands: number;
   }[];
+}
+
+export interface AbComparisonFrame {
+  tick: number;
+  sim_time_str: string;
+  unprotected: {
+    hospital_energized: boolean;
+    cb_fa_closed: boolean;
+    cb_fb_closed: boolean;
+    unsupplied_mw: number;
+    total_served_mw: number;
+    cumulative_mwh_shed: number;
+  };
+  protected: {
+    hospital_energized: boolean;
+    cb_fa_closed: boolean;
+    cb_fb_closed: boolean;
+    unsupplied_mw: number;
+    total_served_mw: number;
+    cumulative_mwh_shed: number;
+    blocked_commands_total: number;
+    is_alert: boolean;
+    predicted_attack: string;
+  };
+  mwh_saved_so_far: number;
+}
+
+export interface AbComparisonResult {
+  kind: string;
+  seed: number;
+  ticks: number;
+  summary: {
+    mwh_shed_unprotected: number;
+    mwh_shed_protected: number;
+    mwh_saved: number;
+    hospital_blackout_ticks_unprotected: number;
+    hospital_blackout_ticks_protected: number;
+    blocked_commands: number;
+  };
+  frames: AbComparisonFrame[];
 }
