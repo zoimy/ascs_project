@@ -10,6 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,22 @@ from src.attacks.taxonomy import AttackScenario, AttackType
 from src.config import SETTINGS
 from src.grid.topology_meta import LINE_BY_BREAKER
 from src.telemetry.iec104 import ControlCommandFrame, IOA_MAP, MeasurementFrame, SinglePointFrame
+
+
+def compute_iec60255_trip_ticks(overload_ratio: float, tms: float = 0.25) -> int:
+    """Compute inverse-time overcurrent trip delay (ticks) using IEC 60255 Standard Inverse curve.
+
+    t(I) = TMS * 0.14 / ((I / I_pickup)^0.02 - 1), clamped to [1, 6] simulation ticks.
+    Higher fault multiples trip faster than mild overloads.
+    """
+    if overload_ratio <= 1.05:
+        return 6
+    denom = math.pow(overload_ratio, 0.02) - 1.0
+    if denom <= 1e-6:
+        return 6
+    t_sec = tms * 0.14 / denom
+    # Map relay operating time (seconds) to discrete simulation ticks
+    return max(1, min(6, int(round(t_sec * 0.6))))
 
 
 @dataclass
@@ -143,8 +160,12 @@ class SealedAttackEngine:
                 self._apply_rogue_commands(sc, tick, commands)
 
             elif sc.attack_type == AttackType.BENIGN_OVERLOAD_FAULT:
-                # Protection relay opens the breaker 1 tick after overload begins
-                trip_delay = int(sc.params.get("relay_delay_ticks", 1))
+                # Protection relay opens the breaker using IEC 60255 inverse-time overcurrent curve
+                if "relay_delay_ticks" in sc.params and not sc.params.get("use_iec60255", False):
+                    trip_delay = int(sc.params["relay_delay_ticks"])
+                else:
+                    ov_factor = float(sc.params.get("overload_factor", 1.95))
+                    trip_delay = compute_iec60255_trip_ticks(ov_factor)
                 if tick == sc.start_tick + trip_delay:
                     breaker_id = str(sc.params.get("breaker_id", "CB_FC"))
                     line_meta = LINE_BY_BREAKER.get(breaker_id)
