@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import math
 from dataclasses import dataclass, field
 from typing import Dict
@@ -216,6 +217,106 @@ class MoldovaFeederTwin:
             self.overload_multipliers.pop(bus_id, None)
         else:
             self.overload_multipliers[bus_id] = float(factor)
+
+    def simulate_tie_close_safety(
+        self,
+        tie_breaker_id: str = "CB_TIE_AB",
+        max_loading_pct: float = 100.0,
+        min_vm_pu: float = 0.90,
+        max_vm_pu: float = 1.09,
+    ) -> tuple[bool, str, float, list[str]]:
+        """Non-mutating AC power-flow pre-check for closing a normally-open ring tie.
+
+        Returns (is_safe, reason, restored_mw, restored_bus_ids).
+        """
+        if tie_breaker_id not in self.switch_idx:
+            return False, f"Unknown tie breaker {tie_breaker_id}", 0.0, []
+        if self.get_breaker_states().get(tie_breaker_id, False):
+            return False, f"{tie_breaker_id} is already CLOSED", 0.0, []
+        if self.overload_multipliers:
+            fault_buses = ", ".join(sorted(self.overload_multipliers.keys()))
+            return False, f"Active physical overload fault on {fault_buses}; tie close inhibited", 0.0, []
+
+        prev_truth = self.last_truth
+        if prev_truth is None:
+            return False, "No solved baseline snapshot available", 0.0, []
+
+        deenergized_before = {
+            bid for bid, bm in prev_truth.buses.items() if not bm.energized
+        }
+        if not deenergized_before:
+            return False, "All buses already energized", 0.0, []
+
+        # Run AC power flow on a deep copy with the ring tie closed
+        test_net = deepcopy(self.net)
+        sidx = self.switch_idx[tie_breaker_id]
+        test_net.switch.at[sidx, "closed"] = True
+
+        try:
+            pp.runpp(test_net, calculate_voltage_angles=True, init="flat", enforce_q_lims=False, numba=False)
+        except Exception as exc:
+            return False, f"Trial AC power flow failed to converge ({exc})", 0.0, []
+
+        # Check line thermal limits
+        max_line_loading = 0.0
+        overloaded_line = ""
+        for line in LINES:
+            lidx = self.line_idx[line.line_id]
+            cb_closed = bool(test_net.switch.at[self.switch_idx[line.breaker_id], "closed"])
+            if not cb_closed or lidx not in test_net.res_line.index:
+                continue
+            loading = float(test_net.res_line.at[lidx, "loading_percent"])
+            if math.isnan(loading):
+                continue
+            if loading > max_line_loading:
+                max_line_loading = loading
+                overloaded_line = line.line_id
+
+        if max_line_loading > max_loading_pct:
+            return (
+                False,
+                f"Thermal limit exceeded on {overloaded_line} ({max_line_loading:.1f}% > {max_loading_pct:.0f}%)",
+                0.0,
+                [],
+            )
+
+        # Check voltage limits and compute restored load
+        restored_buses: list[str] = []
+        restored_mw = 0.0
+        min_v_seen = 2.0
+        max_v_seen = 0.0
+
+        for b in BUSES:
+            bidx = self.bus_idx[b.bus_id]
+            if bidx not in test_net.res_bus.index:
+                continue
+            vm = float(test_net.res_bus.at[bidx, "vm_pu"])
+            if math.isnan(vm) or vm < 0.15:
+                continue
+            if b.vn_kv == 10.0:
+                min_v_seen = min(min_v_seen, vm)
+                max_v_seen = max(max_v_seen, vm)
+                if vm < min_vm_pu or vm > max_vm_pu:
+                    return (
+                        False,
+                        f"Voltage limit violated at {b.bus_id} ({vm:.3f} pu outside [{min_vm_pu:.2f}, {max_vm_pu:.2f}])",
+                        0.0,
+                        [],
+                    )
+            if b.bus_id in deenergized_before:
+                restored_buses.append(b.bus_id)
+                if b.bus_id in self.load_idx:
+                    restored_mw += float(test_net.load.at[self.load_idx[b.bus_id], "p_mw"])
+
+        if not restored_buses or restored_mw <= 0.01:
+            return False, "Closing ring tie would not restore any de-energized load", 0.0, []
+
+        return (
+            True,
+            f"AC pre-check OK (max loading {max_line_loading:.1f}%, Vmin {min_v_seen:.3f} pu, restores {restored_mw:.2f} MW)",
+            restored_mw,
+            restored_buses,
+        )
 
     def _update_loads_and_pv(self, sim_hour: float) -> dict[str, tuple[float, float, float]]:
         """Update pandapower load and sgen tables for the current tick."""

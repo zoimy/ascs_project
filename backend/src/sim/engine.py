@@ -34,6 +34,7 @@ class DigitalTwinEngine:
         start_hour: float = 9.0,
         detector: HybridPhysicsAnomalyDetector | None = None,
         telemetry_bus: TelemetryBus | None = None,
+        flisr_enabled: bool = False,
     ):
         self._lock = threading.RLock()
         self.seed = seed
@@ -49,6 +50,7 @@ class DigitalTwinEngine:
         self.cyber = CyberKillChainEnv()
 
         self.defense_armed: bool = True
+        self.flisr_enabled: bool = flisr_enabled
         self.running: bool = True
         self.tick_interval_sec: float = SETTINGS.live_tick_interval_sec
 
@@ -60,9 +62,14 @@ class DigitalTwinEngine:
         self._pending_commands: list[ControlCommandFrame] = []
         self._history: deque[dict[str, Any]] = deque(maxlen=120)
         self._alerts: deque[dict[str, Any]] = deque(maxlen=80)
+        self._flisr_events: deque[dict[str, Any]] = deque(maxlen=40)
+        self._flisr_active_restored_buses: list[str] = []
+        self._last_flisr_inhibit_reason: str | None = None
         self._blocked_breaker_ttl: dict[str, int] = {}
         self.blocked_commands_total: int = 0
         self.estimated_mwh_saved: float = 0.0
+        self.flisr_restorations_total: int = 0
+        self.flisr_mwh_saved: float = 0.0
         self.last_state: dict[str, Any] | None = None
 
     def _clock_process(self):
@@ -88,9 +95,14 @@ class DigitalTwinEngine:
             self._pending_commands.clear()
             self._history.clear()
             self._alerts.clear()
+            self._flisr_events.clear()
+            self._flisr_active_restored_buses.clear()
+            self._last_flisr_inhibit_reason = None
             self._blocked_breaker_ttl.clear()
             self.blocked_commands_total = 0
             self.estimated_mwh_saved = 0.0
+            self.flisr_restorations_total = 0
+            self.flisr_mwh_saved = 0.0
             return self.step_once()
 
     def queue_manual_breaker(
@@ -140,6 +152,8 @@ class DigitalTwinEngine:
             self.feeder.overload_multipliers.clear()
             for line in LINES:
                 self.feeder.set_breaker(line.breaker_id, line.normally_closed)
+            self._flisr_active_restored_buses.clear()
+            self._last_flisr_inhibit_reason = None
             self._blocked_breaker_ttl.clear()
             return self.step_once()
 
@@ -221,6 +235,64 @@ class DigitalTwinEngine:
                     scheduled=scheduled,
                     accumulate_shed=False,
                 )
+
+            # 8b. Automated FLISR ring-tie restoration (CB_TIE_AB) when safe
+            if self.flisr_enabled:
+                tie_closed = self.feeder.get_breaker_states().get("CB_TIE_AB", False)
+                if not tie_closed and truth.unsupplied_mw > 0.01:
+                    safe, reason, restored_mw, restored_buses = self.feeder.simulate_tie_close_safety("CB_TIE_AB")
+                    if safe:
+                        flisr_cmd = ControlCommandFrame(
+                            ioa=IOA_MAP[("CB_TIE_AB", "status")],
+                            tick=self.tick,
+                            rtu_id="RTU-SUB",
+                            breaker_id="CB_TIE_AB",
+                            command="CLOSE",
+                            source_host="flisr-controller",
+                            operator_id="flisr-auto-restore",
+                            maintenance_authorized=True,
+                            reason=f"flisr_auto_restore: {reason}",
+                        )
+                        self.bus.publish(f"command/{flisr_cmd.rtu_id}/{flisr_cmd.breaker_id}", flisr_cmd.model_dump())
+                        all_commands.append(flisr_cmd)
+                        self.feeder.set_breaker("CB_TIE_AB", True)
+                        truth = self.feeder.solve_current(
+                            tick=self.tick,
+                            sim_hour=self.sim_hour,
+                            scheduled=scheduled,
+                            accumulate_shed=False,
+                        )
+                        self.flisr_restorations_total += 1
+                        self.flisr_mwh_saved += restored_mw * self.dt_hours
+                        self._flisr_active_restored_buses = restored_buses
+                        self._last_flisr_inhibit_reason = None
+                        self._flisr_events.appendleft({
+                            "tick": self.tick,
+                            "sim_hour": round(self.sim_hour, 2),
+                            "action": "RESTORED",
+                            "breaker_id": "CB_TIE_AB",
+                            "restored_mw": round(restored_mw, 3),
+                            "restored_buses": restored_buses,
+                            "reason": reason,
+                        })
+                    elif reason != self._last_flisr_inhibit_reason:
+                        self._last_flisr_inhibit_reason = reason
+                        self._flisr_events.appendleft({
+                            "tick": self.tick,
+                            "sim_hour": round(self.sim_hour, 2),
+                            "action": "INHIBITED",
+                            "breaker_id": "CB_TIE_AB",
+                            "restored_mw": 0.0,
+                            "restored_buses": [],
+                            "reason": reason,
+                        })
+                elif tie_closed and self._flisr_active_restored_buses:
+                    backfed_mw = sum(
+                        truth.buses[bid].p_load_mw
+                        for bid in self._flisr_active_restored_buses
+                        if bid in truth.buses and truth.buses[bid].energized
+                    )
+                    self.flisr_mwh_saved += backfed_mw * self.dt_hours
 
             self.feeder.finalize_tick_shed(truth)
 
@@ -344,6 +416,7 @@ class DigitalTwinEngine:
             "sim_time_str": f"{int(self.sim_hour):02d}:{int((self.sim_hour % 1) * 60):02d}",
             "running": self.running,
             "defense_armed": self.defense_armed,
+            "flisr_enabled": self.flisr_enabled,
             "speed_hz": round(1.0 / max(0.25, self.tick_interval_sec), 2),
             "mqtt_mode": self.bus.mode,
             "mqtt_published_count": self.bus.published_count,
@@ -357,6 +430,8 @@ class DigitalTwinEngine:
                 "cumulative_mwh_shed": round(truth.cumulative_mwh_shed, 4),
                 "estimated_mwh_saved": round(self.estimated_mwh_saved, 4),
                 "blocked_commands_total": self.blocked_commands_total,
+                "flisr_restorations_total": self.flisr_restorations_total,
+                "flisr_mwh_saved": round(self.flisr_mwh_saved, 4),
             },
             "buses": buses_payload,
             "lines": lines_payload,
@@ -386,6 +461,7 @@ class DigitalTwinEngine:
             "cyber": self.cyber.to_dict(),
             "history": list(self._history),
             "alerts": list(self._alerts)[:25],
+            "flisr_events": list(self._flisr_events)[:20],
         }
 
     def get_full_state(self) -> dict[str, Any]:
@@ -394,6 +470,7 @@ class DigitalTwinEngine:
                 return self.step_once()
             self.last_state["running"] = self.running
             self.last_state["defense_armed"] = self.defense_armed
+            self.last_state["flisr_enabled"] = self.flisr_enabled
             self.last_state["speed_hz"] = round(1.0 / max(0.25, self.tick_interval_sec), 2)
             self.last_state["cyber"] = self.cyber.to_dict()
             return self.last_state
