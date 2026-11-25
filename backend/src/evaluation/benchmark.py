@@ -53,7 +53,7 @@ def _run_episode(
     detector: HybridPhysicsAnomalyDetector,
     defense_armed: bool,
     flisr_enabled: bool = False,
-) -> tuple[float, list[tuple[int, bool, bool, str]], int]:
+) -> tuple[float, list[tuple[int, bool, bool, str]], int, float]:
     """Run a single deterministic SimPy episode with defense_armed=True/False."""
     bus = TelemetryBus(enable_mqtt_probe=False)
     engine = DigitalTwinEngine(
@@ -69,9 +69,12 @@ def _run_episode(
         engine.add_scenario(scenario)
 
     tick_records: list[tuple[int, bool, bool, str]] = []
+    wall_latencies_ms: list[float] = []
     for _ in range(episode_ticks):
         state = engine.step_once()
         det = state["detection"]
+        if "detection_latency_ms" in det:
+            wall_latencies_ms.append(float(det["detection_latency_ms"]))
         gt_attack = scenario.is_cyber_attack and scenario.is_active(state["tick"])
         pred_alert = bool(det["is_alert"])
         pred_type = str(det["predicted_attack"])
@@ -79,7 +82,8 @@ def _run_episode(
 
     mwh_shed = float(engine.last_state["kpis"]["cumulative_mwh_shed"]) if engine.last_state else 0.0
     blocked = engine.blocked_commands_total
-    return mwh_shed, tick_records, blocked
+    mean_wall_ms = round(statistics.mean(wall_latencies_ms), 3) if wall_latencies_ms else 0.0
+    return mwh_shed, tick_records, blocked, mean_wall_ms
 
 
 def run_sealed_benchmark(
@@ -98,12 +102,13 @@ def run_sealed_benchmark(
         else get_sealed_benchmark_suite(master_seed=master_seed)
     )
     scenario_results: list[ScenarioBenchmarkResult] = []
+    episode_wall_latencies: list[float] = []
 
     for idx, (scenario, ep_ticks, start_hr) in enumerate(suite):
         ep_seed = master_seed + idx * 17
 
         # Run A: Without detector (defense bypassed)
-        mwh_no_det, _, _ = _run_episode(
+        mwh_no_det, _, _, _ = _run_episode(
             scenario=scenario,
             episode_ticks=ep_ticks,
             start_hour=start_hr,
@@ -113,7 +118,7 @@ def run_sealed_benchmark(
         )
 
         # Run B: With Physics + ML detector armed
-        mwh_with_det, records, blocked = _run_episode(
+        mwh_with_det, records, blocked, mean_wall_ms = _run_episode(
             scenario=scenario,
             episode_ticks=ep_ticks,
             start_hour=start_hr,
@@ -121,6 +126,7 @@ def run_sealed_benchmark(
             detector=detector,
             defense_armed=True,
         )
+        episode_wall_latencies.append(mean_wall_ms)
 
         tp = fp = fn = tn = 0
         first_detect_tick: int | None = None
@@ -262,6 +268,7 @@ def run_sealed_benchmark(
             "classification_accuracy": round(classification_acc, 4),
             "mean_detection_latency_ticks": round(statistics.mean(all_latencies), 3) if all_latencies else None,
             "mean_detection_latency_sim_min": round(statistics.mean(all_latencies) * SETTINGS.sim_dt_minutes, 2) if all_latencies else None,
+            "mean_wall_latency_ms": round(statistics.mean(episode_wall_latencies), 3) if episode_wall_latencies else 0.0,
             "mwh_shed_no_detector": round(total_mwh_no_det, 3),
             "mwh_shed_with_detector": round(total_mwh_with_det, 3),
             "mwh_saved": round(total_mwh_saved, 3),
@@ -317,7 +324,7 @@ def run_flisr_comparison(master_seed: int = 2026) -> dict[str, Any]:
 
     for idx, (sc, ep_ticks, start_hr) in enumerate(scenarios):
         ep_seed = master_seed + idx * 23
-        mwh_no_flisr, _, _ = _run_episode(
+        mwh_no_flisr, _, _, _ = _run_episode(
             scenario=sc,
             episode_ticks=ep_ticks,
             start_hour=start_hr,
@@ -326,7 +333,7 @@ def run_flisr_comparison(master_seed: int = 2026) -> dict[str, Any]:
             defense_armed=False,
             flisr_enabled=False,
         )
-        mwh_with_flisr, _, _ = _run_episode(
+        mwh_with_flisr, _, _, _ = _run_episode(
             scenario=sc,
             episode_ticks=ep_ticks,
             start_hour=start_hr,
