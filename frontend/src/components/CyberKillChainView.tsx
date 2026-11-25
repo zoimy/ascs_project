@@ -21,8 +21,9 @@ interface CyberKillChainViewProps {
   state: TwinState | null;
   isDark: boolean;
   onCyberAction: (
-    action: "start_intrusion" | "step" | "isolate_node" | "reset",
-    nodeId?: string
+    action: "start_intrusion" | "step" | "isolate_node" | "reset" | "set_soar",
+    nodeId?: string,
+    opts?: { profile?: string; soarAutoIsolate?: boolean }
   ) => void;
   onJumpToScada?: () => void;
 }
@@ -46,6 +47,7 @@ export function CyberKillChainView({
   onJumpToScada,
 }: CyberKillChainViewProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [selectedProfile, setSelectedProfile] = useState("industroyer_apt");
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -89,11 +91,44 @@ export function CyberKillChainView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              aria-label="Adversary profile"
+              value={selectedProfile}
+              onChange={(e) => setSelectedProfile(e.target.value)}
+              className="soc-btn-outline px-3 py-1.5 rounded-full text-xs bg-[var(--bg-inset)] text-[var(--ink-1)] cursor-pointer"
+            >
+              {Object.entries(
+                cyber.available_profiles ?? {
+                  industroyer_apt: { label: "Industroyer APT", description: "" },
+                  ransomware_fast: { label: "Fast Ransomware", description: "" },
+                  stealth_explorer: { label: "Stealth Explorer", description: "" },
+                }
+              ).map(([id, meta]) => (
+                <option key={id} value={id}>
+                  {meta.label}
+                </option>
+              ))}
+            </select>
             <button
-              onClick={() => onCyberAction("start_intrusion")}
+              onClick={() => onCyberAction("start_intrusion", undefined, { profile: selectedProfile })}
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-red-600/12 text-red-700 dark:text-red-300 border border-red-600/30 hover:bg-red-600/20 font-medium cursor-pointer"
             >
-              <Bug className="h-3.5 w-3.5" /> Launch APT Intrusion
+              <Bug className="h-3.5 w-3.5" /> Launch Intrusion
+            </button>
+            <button
+              onClick={() =>
+                onCyberAction("set_soar", undefined, {
+                  soarAutoIsolate: !cyber.soar_auto_isolate,
+                })
+              }
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border font-medium cursor-pointer ${
+                cyber.soar_auto_isolate
+                  ? "bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border-emerald-600/40"
+                  : "soc-btn-outline"
+              }`}
+              title="Automatically isolate compromised OT pivot nodes when the physics detector blocks a rogue command"
+            >
+              <Shield className="h-3.5 w-3.5" /> SOAR Auto-Isolate: {cyber.soar_auto_isolate ? "ON" : "OFF"}
             </button>
             <button
               onClick={() => onCyberAction("step")}
@@ -197,11 +232,14 @@ export function CyberKillChainView({
             const Icon = NODE_ICON[node.node_id] ?? Cpu;
             const isComp = node.state === "compromised";
             const isIso = node.state === "isolated";
+            const isScanned = node.state === "scanned";
 
             const ringColor = isComp
               ? "#dc2626"
               : isIso
               ? "#2563eb"
+              : isScanned
+              ? "#d97706"
               : isDark
               ? "#10b981"
               : "#15803d";
@@ -213,6 +251,10 @@ export function CyberKillChainView({
               ? isDark
                 ? "#121a26"
                 : "#eff6ff"
+              : isScanned
+              ? isDark
+                ? "#261d0f"
+                : "#fffbeb"
               : isDark
               ? "#13151a"
               : "#ffffff";

@@ -179,6 +179,8 @@ export interface TwinState {
   cyber: {
     intrusion_active: boolean;
     profile: string;
+    soar_auto_isolate?: boolean;
+    available_profiles?: Record<string, { label: string; description: string }>;
     step_count: number;
     payload_launched: boolean;
     nodes: CyberNode[];

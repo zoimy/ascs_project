@@ -51,9 +51,10 @@ class AttackTriggerReq(BaseModel):
 
 
 class CyberActionReq(BaseModel):
-    action: Literal["start_intrusion", "step", "isolate_node", "reset"]
+    action: Literal["start_intrusion", "step", "isolate_node", "reset", "set_soar"]
     node_id: str | None = None
     profile: str = "industroyer_apt"
+    soar_auto_isolate: bool | None = None
 
 
 class TwinRuntime:
@@ -223,13 +224,18 @@ async def cyber_action(req: CyberActionReq) -> dict[str, Any]:
     rt = _rt()
     eng = rt.engine
     if req.action == "start_intrusion":
-        eng.cyber.start_intrusion(tick=eng.tick, profile=req.profile)
+        try:
+            eng.cyber.start_intrusion(tick=eng.tick, profile=req.profile)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     elif req.action == "step":
         payload = eng.cyber.step(tick=eng.tick, force=True)
         if payload is not None:
             eng.add_scenario(payload)
     elif req.action == "isolate_node" and req.node_id:
         eng.cyber.isolate_node(req.node_id, tick=eng.tick)
+    elif req.action == "set_soar" and req.soar_auto_isolate is not None:
+        eng.cyber.soar_auto_isolate = req.soar_auto_isolate
     elif req.action == "reset":
         eng.cyber.reset()
 
