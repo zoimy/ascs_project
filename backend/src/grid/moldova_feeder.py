@@ -91,10 +91,12 @@ class MoldovaFeederTwin:
         self.switch_idx: dict[str, int] = {}
         self.load_idx: dict[str, int] = {}
         self.sgen_idx: dict[str, int] = {}
+        self.trafo_idx: dict[str, int] = {}
         self._index_elements()
 
         self.load_micro_state: dict[str, float] = {b.bus_id: 1.0 for b in BUSES}
         self.pv_cloud_state: float = 1.0
+        self.pv_cloud_override: float | None = None
         self.overload_multipliers: dict[str, float] = {}
         self.cumulative_mwh_shed: float = 0.0
         self.last_truth: GridSnapshot | None = None
@@ -186,17 +188,31 @@ class MoldovaFeederTwin:
             str(row["name"]).removeprefix("PV_"): int(idx)
             for idx, row in self.net.sgen.iterrows()
         }
+        self.trafo_idx = {str(row["name"]): int(idx) for idx, row in self.net.trafo.iterrows()}
 
     def reset(self, seed: int | None = None) -> None:
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         for line in LINES:
             self.set_breaker(line.breaker_id, line.normally_closed)
+        for tid in self.trafo_idx:
+            self.set_transformer_in_service(tid, True)
         self.load_micro_state = {b.bus_id: 1.0 for b in BUSES}
         self.pv_cloud_state = 1.0
+        self.pv_cloud_override = None
         self.overload_multipliers.clear()
         self.cumulative_mwh_shed = 0.0
         self.last_truth = None
+
+    def set_transformer_in_service(self, trafo_id: str, in_service: bool) -> bool:
+        if trafo_id not in self.trafo_idx:
+            return False
+        tidx = self.trafo_idx[trafo_id]
+        self.net.trafo.at[tidx, "in_service"] = bool(in_service)
+        return True
+
+    def set_pv_cloud_override(self, factor: float | None) -> None:
+        self.pv_cloud_override = float(factor) if factor is not None else None
 
     def set_breaker(self, breaker_id: str, closed: bool) -> bool:
         if breaker_id not in self.switch_idx:
@@ -346,7 +362,8 @@ class MoldovaFeederTwin:
                 self.net.load.at[lidx, "q_mvar"] = q_mvar
 
             if b.bus_id in self.sgen_idx:
-                p_gen = b.pv_peak_mw * pv_f * self.pv_cloud_state
+                cloud = self.pv_cloud_override if self.pv_cloud_override is not None else self.pv_cloud_state
+                p_gen = b.pv_peak_mw * pv_f * cloud
                 gidx = self.sgen_idx[b.bus_id]
                 self.net.sgen.at[gidx, "p_mw"] = p_gen
 

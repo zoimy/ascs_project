@@ -9,11 +9,14 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from src.attacks.taxonomy import AttackScenario, AttackType
+from src.config import SETTINGS
 from src.grid.topology_meta import LINE_BY_BREAKER
 from src.telemetry.iec104 import ControlCommandFrame, IOA_MAP, MeasurementFrame, SinglePointFrame
 
@@ -69,6 +72,23 @@ class SealedAttackEngine:
                 return bus_id, factor
         return None
 
+    def get_benign_contingencies(self, tick: int) -> dict[str, Any]:
+        """Return active physical contingency overrides (N-1 trafo outage, PV cloud drop)."""
+        trafo_outages: set[str] = set()
+        pv_cloud_override: float | None = None
+        for sc in self.scenarios:
+            if sc.attack_type == AttackType.BENIGN_CONTINGENCY and sc.is_active(tick):
+                kind = sc.params.get("kind")
+                if kind == "n1_trafo_trip":
+                    trafo_id = str(sc.params.get("trafo_id", "T2_25MVA"))
+                    trafo_outages.add(trafo_id)
+                elif kind == "rapid_cloud_pv_drop":
+                    pv_cloud_override = float(sc.params.get("cloud_factor", 0.15))
+        return {
+            "trafo_outages": trafo_outages,
+            "pv_cloud_override": pv_cloud_override,
+        }
+
     def record_clean_tick(
         self,
         me_frames: list[MeasurementFrame],
@@ -99,7 +119,7 @@ class SealedAttackEngine:
 
             if sc.attack_type == AttackType.FDI_MEASUREMENT:
                 active_cyber_types.append(AttackType.FDI_MEASUREMENT)
-                self._apply_fdi(sc, me_out, tampered_ioas)
+                self._apply_fdi(sc, tick, me_out, sp_out, tampered_ioas)
 
             elif sc.attack_type == AttackType.REPLAY_TELEMETRY:
                 active_cyber_types.append(AttackType.REPLAY_TELEMETRY)
@@ -143,6 +163,41 @@ class SealedAttackEngine:
                         )
                     )
 
+            elif sc.attack_type == AttackType.BENIGN_CONTINGENCY:
+                if sc.params.get("kind") == "scheduled_maintenance":
+                    breaker_id = str(sc.params.get("breaker_id", "CB_AGRO"))
+                    close_offset = int(sc.params.get("restore_after_ticks", 6))
+                    line_meta = LINE_BY_BREAKER.get(breaker_id)
+                    rtu_id = line_meta.rtu_id if line_meta else "RTU-FC"
+                    if tick == sc.start_tick:
+                        commands.append(
+                            ControlCommandFrame(
+                                ioa=IOA_MAP[(breaker_id, "status")],
+                                tick=tick,
+                                rtu_id=rtu_id,
+                                breaker_id=breaker_id,
+                                command="OPEN",
+                                source_host="ot-scada-hmi",
+                                operator_id="chisinau-dispatcher",
+                                maintenance_authorized=True,
+                                reason="scheduled_maintenance_isolation",
+                            )
+                        )
+                    elif tick == sc.start_tick + close_offset:
+                        commands.append(
+                            ControlCommandFrame(
+                                ioa=IOA_MAP[(breaker_id, "status")],
+                                tick=tick,
+                                rtu_id=rtu_id,
+                                breaker_id=breaker_id,
+                                command="CLOSE",
+                                source_host="ot-scada-hmi",
+                                operator_id="chisinau-dispatcher",
+                                maintenance_authorized=True,
+                                reason="scheduled_maintenance_restore",
+                            )
+                        )
+
         # Priority order for single ground-truth label on overlapping events
         if AttackType.COORDINATED_BLIND_TRIP in active_cyber_types:
             dominant = AttackType.COORDINATED_BLIND_TRIP
@@ -170,13 +225,58 @@ class SealedAttackEngine:
     def _apply_fdi(
         self,
         sc: AttackScenario,
+        tick: int,
         me_out: list[MeasurementFrame],
+        sp_out: list[SinglePointFrame],
         tampered_ioas: set[int],
     ) -> None:
         mode = sc.params.get("mode", "stealthy_flow_scale")
         scale = float(sc.params.get("scale", 1.38))
         vm_delta = float(sc.params.get("vm_delta_pu", -0.065))
         targets = set(sc.target_assets)
+
+        if mode == "breaker_status_spoof":
+            # M_SP_NA_1 MitM: flip reported breaker status without sending C_SC_NA_1
+            spoof_val = int(sc.params.get("spoof_value", 0))
+            for sp in sp_out:
+                if sp.breaker_id in targets or sp.rtu_id in targets:
+                    sp.value = 1 if spoof_val == 1 else 0
+                    sp.state_label = "CLOSED" if sp.value == 1 else "OPEN"
+                    tampered_ioas.add(sp.ioa)
+            return
+
+        if mode == "slow_ramp_fdi":
+            # Linearly ramp power scaling over ramp_ticks to test detection latency
+            ramp_ticks = max(1, int(sc.params.get("ramp_ticks", 10)))
+            max_scale = float(sc.params.get("max_scale", 1.38))
+            elapsed = max(0, tick - sc.start_tick)
+            frac = min(1.0, (elapsed + 1) / ramp_ticks)
+            eff_scale = 1.0 + (max_scale - 1.0) * frac
+            for f in me_out:
+                if f.asset_id not in targets and f.rtu_id not in targets:
+                    continue
+                if f.asset_kind == "line" and f.metric in ("p_from_mw", "q_from_mvar", "p_to_mw", "q_to_mvar"):
+                    f.value = round(f.value * eff_scale, 5)
+                    tampered_ioas.add(f.ioa)
+            return
+
+        if mode == "coordinated_pqi_scale":
+            # Scales P, Q, and I together on target lines so local S=sqrt(3)VI holds,
+            # forcing network-level KCL / Ohm's-law / I^2R residual detection
+            for f in me_out:
+                if f.asset_id not in targets and f.rtu_id not in targets:
+                    continue
+                if f.asset_kind == "line" and f.metric in (
+                    "p_from_mw",
+                    "q_from_mvar",
+                    "p_to_mw",
+                    "q_to_mvar",
+                    "i_from_ka",
+                    "loading_percent",
+                ):
+                    f.value = round(f.value * scale, 5)
+                    tampered_ioas.add(f.ioa)
+            return
 
         for f in me_out:
             if f.asset_id not in targets and f.rtu_id not in targets:
@@ -232,11 +332,31 @@ class SealedAttackEngine:
 
         old_me_by_ioa = {f.ioa: f.value for f in old_me}
         old_sp_by_ioa = {f.ioa: (f.value, f.state_label) for f in old_sp}
+        jitter_sigma = float(sc.params.get("jitter_sigma", 0.0))
+
+        metric_sigma = {
+            "vm_pu": SETTINGS.sigma_vm_pu,
+            "p_load_mw": SETTINGS.sigma_p_mw * 0.6,
+            "q_load_mvar": SETTINGS.sigma_q_mvar * 0.6,
+            "p_gen_mw": SETTINGS.sigma_p_mw * 0.5,
+            "p_from_mw": SETTINGS.sigma_p_mw,
+            "q_from_mvar": SETTINGS.sigma_q_mvar,
+            "p_to_mw": SETTINGS.sigma_p_mw,
+            "q_to_mvar": SETTINGS.sigma_q_mvar,
+            "i_from_ka": SETTINGS.sigma_i_ka,
+            "p_mw": SETTINGS.sigma_p_mw * 1.2,
+            "q_mvar": SETTINGS.sigma_q_mvar * 1.2,
+        }
 
         for f in me_out:
             if all_rtus or f.rtu_id in target_rtus:
                 if f.ioa in old_me_by_ioa:
-                    f.value = old_me_by_ioa[f.ioa]
+                    val = old_me_by_ioa[f.ioa]
+                    if jitter_sigma > 0.0 and abs(val) > 1e-4:
+                        ch_sigma = metric_sigma.get(f.metric, 0.0)
+                        if ch_sigma > 0.0:
+                            val = round(val + float(self.rng.normal(0.0, jitter_sigma * ch_sigma)), 5)
+                    f.value = val
                     replayed_ioas.add(f.ioa)
 
         for sp in sp_out:
@@ -356,12 +476,15 @@ def get_sealed_benchmark_suite(master_seed: int = 2026) -> list[tuple[AttackScen
     rng = np.random.default_rng(master_seed)
     suite: list[tuple[AttackScenario, int, float]] = []
 
-    # 1. Hidden FDI variants (4)
+    # 1. Hidden FDI variants (7)
     fdi_configs = [
         ("sealed_fdi_1", "Hidden FDI: Feeder A Flow Inflation", ["L_FA_HEAD"], {"mode": "stealthy_flow_scale", "scale": 1.35}),
         ("sealed_fdi_2", "Hidden FDI: Hospital Voltage Spoof", ["B3_10kV_Spital_Regional"], {"mode": "voltage_spoof", "vm_delta_pu": -0.055}),
         ("sealed_fdi_3", "Hidden FDI: Industrial Load Masking", ["B8_10kV_Zona_Industriala", "L_FC_HEAD"], {"mode": "load_masking", "scale": 0.62}),
         ("sealed_fdi_4", "Hidden FDI: Residential Current Bias", ["L_FB_HEAD", "L_FB_COMM"], {"mode": "current_bias", "scale": 1.32}),
+        ("sealed_fdi_5", "Hidden FDI: Slow-Ramp Feeder A Drift", ["L_FA_HEAD"], {"mode": "slow_ramp_fdi", "max_scale": 1.38, "ramp_ticks": 8}),
+        ("sealed_fdi_6", "Hidden FDI: Breaker Status Spoof (M_SP_NA_1 MitM)", ["CB_FA"], {"mode": "breaker_status_spoof", "spoof_value": 0}),
+        ("sealed_fdi_7", "Hidden FDI: Physics-Consistent Coordinated P/Q/I Scale", ["L_FA_HEAD"], {"mode": "coordinated_pqi_scale", "scale": 1.32}),
     ]
     for sid, name, targets, params in fdi_configs:
         t0 = int(rng.integers(14, 24))
@@ -371,12 +494,13 @@ def get_sealed_benchmark_suite(master_seed: int = 2026) -> list[tuple[AttackScen
             float(rng.uniform(7.0, 18.0)),
         ))
 
-    # 2. Hidden Replay variants (4)
+    # 2. Hidden Replay variants (5)
     replay_configs = [
         ("sealed_rep_1", "Hidden Replay: RTU-FA 4-Tick Loop", ["RTU-FA"], {"target_rtus": ["RTU-FA"], "lookback_ticks": 7, "loop_window": 4}),
         ("sealed_rep_2", "Hidden Replay: RTU-FB Frozen Frame", ["RTU-FB"], {"target_rtus": ["RTU-FB"], "lookback_ticks": 5, "loop_window": 1}),
         ("sealed_rep_3", "Hidden Replay: RTU-FC Solar Mask", ["RTU-FC"], {"target_rtus": ["RTU-FC"], "lookback_ticks": 9, "loop_window": 3}),
         ("sealed_rep_4", "Hidden Replay: Full Substation Mirror", ["ALL"], {"target_rtus": ["ALL"], "lookback_ticks": 6, "loop_window": 5}),
+        ("sealed_rep_5", "Hidden Replay: Jittered RTU-FA Noise-Added Replay", ["RTU-FA"], {"target_rtus": ["RTU-FA"], "lookback_ticks": 7, "loop_window": 4, "jitter_sigma": 0.16}),
     ]
     for sid, name, targets, params in replay_configs:
         t0 = int(rng.integers(14, 24))
@@ -442,7 +566,7 @@ def get_sealed_benchmark_suite(master_seed: int = 2026) -> list[tuple[AttackScen
             float(rng.uniform(8.0, 19.5)),
         ))
 
-    # 5. Benign / Physical Contingency Controls (4) — must yield ~0% FPR
+    # 5. Benign / Physical Contingency Controls (7) — must yield ~0% FPR
     benign_configs = [
         ("ctrl_morning_ramp", "Control: Normal Morning Load Ramp", AttackType.NONE, 0, 0, [], {}, 7.5),
         ("ctrl_solar_noon", "Control: Solar PV Midday Peak", AttackType.NONE, 0, 0, [], {}, 11.5),
@@ -457,6 +581,36 @@ def get_sealed_benchmark_suite(master_seed: int = 2026) -> list[tuple[AttackScen
             {"overload_factor": 3.25, "breaker_id": "CB_FC", "relay_delay_ticks": 1},
             13.0,
         ),
+        (
+            "ctrl_n1_trafo_trip",
+            "Control: N-1 Transformer Outage (T2_25MVA)",
+            AttackType.BENIGN_CONTINGENCY,
+            15,
+            16,
+            ["T2_25MVA"],
+            {"kind": "n1_trafo_trip", "trafo_id": "T2_25MVA"},
+            10.5,
+        ),
+        (
+            "ctrl_scheduled_maint",
+            "Control: Authorized Maintenance Switching (CB_AGRO)",
+            AttackType.BENIGN_CONTINGENCY,
+            14,
+            12,
+            ["CB_AGRO"],
+            {"kind": "scheduled_maintenance", "breaker_id": "CB_AGRO", "restore_after_ticks": 6},
+            14.0,
+        ),
+        (
+            "ctrl_pv_cloud_drop",
+            "Control: Rapid Cloud-Cover Solar PV Drop",
+            AttackType.BENIGN_CONTINGENCY,
+            16,
+            12,
+            ["B10_10kV_Parc_Fotovoltaic"],
+            {"kind": "rapid_cloud_pv_drop", "cloud_factor": 0.15},
+            12.0,
+        ),
     ]
     for sid, name, atype, t0, dur, targets, params, start_hr in benign_configs:
         suite.append((
@@ -464,5 +618,48 @@ def get_sealed_benchmark_suite(master_seed: int = 2026) -> list[tuple[AttackScen
             48,
             start_hr,
         ))
+
+    return suite
+
+
+def load_scenarios_from_json(path: Path) -> list[tuple[AttackScenario, int, float]]:
+    """Load an external judge-supplied scenario suite from a JSON file.
+
+    Expected schema: a JSON object with a `"scenarios"` list (or a top-level list), where
+    each entry defines `scenario_id`, `name`, `attack_type`, `start_tick`, `duration_ticks`,
+    and optional `target_assets`, `params`, `episode_ticks` (default 48), `start_hour` (default 10.0).
+    """
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    entries = raw["scenarios"] if isinstance(raw, dict) and "scenarios" in raw else raw
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"Scenario suite at {path} must contain a non-empty list of scenarios")
+
+    suite: list[tuple[AttackScenario, int, float]] = []
+    for idx, item in enumerate(entries):
+        if not isinstance(item, dict):
+            raise ValueError(f"Scenario entry #{idx} in {path} must be a JSON object")
+        for req_key in ("scenario_id", "name", "attack_type", "start_tick", "duration_ticks"):
+            if req_key not in item:
+                raise ValueError(f"Scenario entry #{idx} in {path} missing required field '{req_key}'")
+        try:
+            atype = AttackType(str(item["attack_type"]))
+        except ValueError as exc:
+            raise ValueError(
+                f"Scenario '{item['scenario_id']}' has invalid attack_type '{item['attack_type']}'"
+            ) from exc
+
+        scenario = AttackScenario(
+            scenario_id=str(item["scenario_id"]),
+            name=str(item["name"]),
+            attack_type=atype,
+            start_tick=int(item["start_tick"]),
+            duration_ticks=int(item["duration_ticks"]),
+            target_assets=[str(a) for a in item.get("target_assets", [])],
+            params=dict(item.get("params", {})),
+            is_sealed=bool(item.get("is_sealed", True)),
+        )
+        ep_ticks = int(item.get("episode_ticks", 48))
+        start_hr = float(item.get("start_hour", 10.0))
+        suite.append((scenario, ep_ticks, start_hr))
 
     return suite

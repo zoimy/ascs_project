@@ -168,11 +168,17 @@ class DigitalTwinEngine:
             if cyber_payload is not None:
                 self.attack_engine.add_scenario(cyber_payload)
 
-            # 2. Apply physical overload fault if a benign overload contingency is active
+            # 2. Apply physical overload fault & benign contingencies (N-1 trafo, PV cloud transient)
             ov = self.attack_engine.get_physical_overload(self.tick)
             self.feeder.overload_multipliers.clear()
             if ov is not None:
                 self.feeder.set_overload_fault(ov[0], ov[1])
+
+            contingencies = self.attack_engine.get_benign_contingencies(self.tick)
+            trafo_outages = contingencies["trafo_outages"]
+            for tid in self.feeder.trafo_idx:
+                self.feeder.set_transformer_in_service(tid, tid not in trafo_outages)
+            self.feeder.set_pv_cloud_override(contingencies["pv_cloud_override"])
 
             # 3. Solve physical grid truth & add sensor noise
             truth, scheduled = self.feeder.step(tick=self.tick, sim_hour=self.sim_hour)

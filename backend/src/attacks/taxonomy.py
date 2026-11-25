@@ -14,6 +14,7 @@ class AttackType(str, Enum):
     ROGUE_BREAKER_CMD = "ROGUE_BREAKER_CMD"
     COORDINATED_BLIND_TRIP = "COORDINATED_BLIND_TRIP"
     BENIGN_OVERLOAD_FAULT = "BENIGN_OVERLOAD_FAULT"
+    BENIGN_CONTINGENCY = "BENIGN_CONTINGENCY"
 
 
 GRIDATTACKSIM_TAXONOMY: dict[AttackType, dict[str, Any]] = {
@@ -68,6 +69,14 @@ GRIDATTACKSIM_TAXONOMY: dict[AttackType, dict[str, Any]] = {
         "cia_impact": "Physical Fault (Non-Malicious)",
         "is_cyber_attack": False,
         "description": "Genuine line overload (>105% rated current) triggering legitimate relay protection trip.",
+    },
+    AttackType.BENIGN_CONTINGENCY: {
+        "label": "Benign Grid Contingency / Maintenance",
+        "gridattacksim_class": "Physical Contingency / Authorized Operations",
+        "mitre_ics": [],
+        "cia_impact": "None (Non-Malicious)",
+        "is_cyber_attack": False,
+        "description": "Non-malicious operational event (N-1 transformer outage, scheduled maintenance switching, or rapid PV cloud transient).",
     },
 }
 
