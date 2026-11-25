@@ -270,22 +270,29 @@ export function App() {
 
   const handleCyberAction = useCallback(
     async (
-      action: "start_intrusion" | "step" | "isolate_node" | "reset",
-      nodeId?: string
+      action: "start_intrusion" | "step" | "isolate_node" | "reset" | "set_soar",
+      nodeId?: string,
+      opts?: { profile?: string; soarAutoIsolate?: boolean }
     ) => {
       try {
         const res = await fetch("/api/cyber/action", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action, node_id: nodeId }),
+          body: JSON.stringify({
+            action,
+            node_id: nodeId,
+            profile: opts?.profile ?? "industroyer_apt",
+            soar_auto_isolate: opts?.soarAutoIsolate,
+          }),
         });
         if (!res.ok) {
           showToast(`Kill-chain action failed (${res.status})`, "error");
           return;
         }
         setState(await res.json());
-        if (action === "start_intrusion") showToast("Kill chain intrusion started", "warn");
+        if (action === "start_intrusion") showToast(`Kill chain intrusion started (${opts?.profile ?? "industroyer_apt"})`, "warn");
         else if (action === "isolate_node") showToast(`Isolated node ${nodeId}`);
+        else if (action === "set_soar") showToast(`SOAR auto-isolation ${opts?.soarAutoIsolate ? "enabled" : "disabled"}`);
         else if (action === "reset") showToast("Kill chain reset");
       } catch {
         showToast("Backend unreachable on port 8000", "error");

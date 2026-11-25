@@ -203,6 +203,11 @@ class DigitalTwinEngine:
                 else:
                     self.blocked_commands_total += 1
                     self._blocked_breaker_ttl[cmd.breaker_id] = 6
+                    self.cyber.correlate_ot_block(
+                        source_host=cmd.source_host,
+                        breaker_id=cmd.breaker_id,
+                        tick=self.tick,
+                    )
                     lmeta = LINE_BY_BREAKER.get(cmd.breaker_id)
                     if lmeta is not None:
                         lm_obs = truth.lines.get(lmeta.line_id)

@@ -11,10 +11,73 @@ from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 from typing import Literal
 
+import numpy as np
+
 from src.attacks.taxonomy import AttackScenario, AttackType
 
 
 NodeState = Literal["clean", "scanned", "compromised", "isolated"]
+
+ADVERSARY_PROFILES: dict[str, dict[str, object]] = {
+    "industroyer_apt": {
+        "label": "Industroyer APT",
+        "description": "Targeted L4 -> DMZ -> OT SCADA pivot launching a coordinated blind-trip payload.",
+        "cadence": 2,
+        "two_phase_scan": False,
+        "priority_targets": [
+            "corp-ad-dc",
+            "dmz-jump-host",
+            "dmz-historian",
+            "ot-eng-ws",
+            "ot-scada-hmi",
+            "rtu-feeder-a",
+            "rtu-feeder-b",
+        ],
+    },
+    "ransomware_fast": {
+        "label": "Fast Ransomware",
+        "description": "Noisy rapid horizontal propagation (1-tick cadence) triggering multi-feeder rogue breaker trips.",
+        "cadence": 1,
+        "two_phase_scan": False,
+        "priority_targets": [
+            "dmz-jump-host",
+            "corp-ad-dc",
+            "dmz-historian",
+            "ot-scada-hmi",
+            "ot-eng-ws",
+            "rtu-feeder-a",
+            "rtu-feeder-b",
+            "rtu-feeder-c",
+        ],
+    },
+    "stealth_explorer": {
+        "label": "Stealth Explorer",
+        "description": "Probabilistic two-phase recon (scan -> credential harvest -> pivot) favoring historian/SCADA paths.",
+        "cadence": 2,
+        "two_phase_scan": True,
+        "priority_targets": [
+            "corp-ad-dc",
+            "dmz-historian",
+            "dmz-jump-host",
+            "ot-scada-hmi",
+            "ot-eng-ws",
+            "rtu-feeder-a",
+            "rtu-feeder-c",
+        ],
+    },
+}
+
+SOURCE_HOST_NODE_ALIASES: dict[str, str] = {
+    "ot-scada-hmi": "ot-scada-hmi",
+    "ot-scada-hmi (hijacked)": "ot-scada-hmi",
+    "ot-eng-ws": "ot-eng-ws",
+    "compromised-eng-ws": "ot-eng-ws",
+    "rtu-feeder-a": "rtu-feeder-a",
+    "rtu-feeder-b": "rtu-feeder-b",
+    "rtu-feeder-c": "rtu-feeder-c",
+    "dmz-jump-host": "dmz-jump-host",
+    "dmz-historian": "dmz-historian",
+}
 
 
 @dataclass
@@ -52,11 +115,14 @@ class CyberEvent:
 class CyberKillChainEnv:
     """Deterministic/policy-driven IT->OT kill-chain environment inspired by CyberBattleSim."""
 
-    def __init__(self) -> None:
+    def __init__(self, seed: int = 42) -> None:
+        self._seed = seed
+        self._rng = np.random.default_rng(seed)
         self.nodes: dict[str, CyberNode] = {}
         self.edges: list[CyberEdge] = []
         self.intrusion_active: bool = False
         self.profile: str = "industroyer_apt"
+        self.soar_auto_isolate: bool = False
         self.step_count: int = 0
         self.events: list[CyberEvent] = []
         self.payload_launched: bool = False
@@ -122,8 +188,12 @@ class CyberKillChainEnv:
         self._last_step_tick = -10
 
     def start_intrusion(self, tick: int, profile: str = "industroyer_apt") -> None:
+        if profile not in ADVERSARY_PROFILES:
+            raise ValueError(f"Unknown adversary profile '{profile}'. Valid: {sorted(ADVERSARY_PROFILES)}")
         self.reset()
+        self._rng = np.random.default_rng(self._seed + tick)
         self.profile = profile
+        self._tick_cadence = int(ADVERSARY_PROFILES[profile]["cadence"])
         self.intrusion_active = True
         self._last_step_tick = tick
         node = self.nodes["corp-phish-ws"]
@@ -137,9 +207,38 @@ class CyberKillChainEnv:
                 target="corp-phish-ws",
                 technique="T0865 - Spearphishing Attachment",
                 outcome="COMPROMISED",
-                detail="Initial foothold established on Corporate Workstation (L4 IT).",
+                detail=f"Initial foothold established on Corporate Workstation (L4 IT) [{ADVERSARY_PROFILES[profile]['label']}].",
             )
         )
+
+    def correlate_ot_block(self, source_host: str, breaker_id: str, tick: int) -> str | None:
+        """Correlate a blocked OT rogue command back to its cyber node and optionally auto-isolate."""
+        normalized = source_host.strip().lower()
+        node_id = SOURCE_HOST_NODE_ALIASES.get(normalized)
+        if node_id is None and normalized in self.nodes:
+            node_id = normalized
+        if node_id is None:
+            return None
+
+        node = self.nodes[node_id]
+        if node.state == "clean":
+            node.state = "compromised"
+
+        self.events.append(
+            CyberEvent(
+                tick=tick,
+                step_num=self.step_count + 1,
+                source="ot-physics-guard",
+                target=node_id,
+                technique="OT-Physics -> IT/OT SOAR Correlation",
+                outcome="CORRELATED",
+                detail=f"Blocked rogue C_SC_NA_1 OPEN on {breaker_id} traced to {node_id} ({source_host}).",
+            )
+        )
+
+        if self.soar_auto_isolate and node.state != "isolated":
+            self.isolate_node(node_id, tick=tick)
+        return node_id
 
     def isolate_node(self, node_id: str, tick: int) -> bool:
         if node_id not in self.nodes:
@@ -166,29 +265,35 @@ class CyberKillChainEnv:
             return None
         self._last_step_tick = tick
 
-        # Preferred lateral movement progression order (Purdue L4 -> L3.5 -> L3 -> L1)
-        priority_targets = [
-            "corp-ad-dc",
-            "dmz-jump-host",
-            "dmz-historian",
-            "ot-eng-ws",
-            "ot-scada-hmi",
-            "rtu-feeder-a",
-            "rtu-feeder-b",
-        ]
+        prof_cfg = ADVERSARY_PROFILES.get(self.profile, ADVERSARY_PROFILES["industroyer_apt"])
+        priority_targets: list[str] = list(prof_cfg["priority_targets"])  # type: ignore[arg-type]
+        two_phase_scan = bool(prof_cfg["two_phase_scan"])
 
-        # Find highest-priority uncompromised, non-isolated node reachable from a compromised node
-        chosen_edge: CyberEdge | None = None
+        # Collect reachable candidate edges from compromised nodes
+        reachable_edges: list[CyberEdge] = []
         for target_id in priority_targets:
             tgt = self.nodes[target_id]
             if tgt.state in ("compromised", "isolated"):
                 continue
             for edge in self.edges:
                 if edge.target == target_id and self.nodes[edge.source].state == "compromised":
-                    chosen_edge = edge
+                    reachable_edges.append(edge)
                     break
-            if chosen_edge is not None:
-                break
+
+        chosen_edge: CyberEdge | None = None
+        if reachable_edges:
+            if two_phase_scan:
+                # Prefer exploiting an already-scanned node; otherwise pick probabilistically weighted by priority
+                scanned_edges = [e for e in reachable_edges if self.nodes[e.target].state == "scanned"]
+                if scanned_edges:
+                    chosen_edge = scanned_edges[0]
+                else:
+                    weights = np.array([1.0 / (i + 1) for i in range(len(reachable_edges))], dtype=float)
+                    weights /= weights.sum()
+                    chosen_idx = int(self._rng.choice(len(reachable_edges), p=weights))
+                    chosen_edge = reachable_edges[chosen_idx]
+            else:
+                chosen_edge = reachable_edges[0]
 
         if chosen_edge is None:
             # Check if attacker is completely blocked by isolation before reaching OT
@@ -209,6 +314,22 @@ class CyberKillChainEnv:
 
         self.step_count += 1
         tgt_node = self.nodes[chosen_edge.target]
+
+        if two_phase_scan and tgt_node.state == "clean":
+            tgt_node.state = "scanned"
+            self.events.append(
+                CyberEvent(
+                    tick=tick,
+                    step_num=self.step_count,
+                    source=chosen_edge.source,
+                    target=chosen_edge.target,
+                    technique=f"T0846 - Remote System Discovery ({chosen_edge.protocol})",
+                    outcome="SCANNED",
+                    detail=f"Stealth recon scanned {chosen_edge.target} from {chosen_edge.source}.",
+                )
+            )
+            return None
+
         tgt_node.state = "compromised"
         self.events.append(
             CyberEvent(
@@ -222,12 +343,28 @@ class CyberKillChainEnv:
             )
         )
 
-        # Once OT SCADA HMI or RTU-FA is compromised, automatically inject OT blind-trip payload!
+        # Once OT SCADA HMI or RTU-FA is compromised, automatically inject profile-specific OT payload
         if not self.payload_launched and chosen_edge.target in ("ot-scada-hmi", "rtu-feeder-a"):
             self.payload_launched = True
+            if self.profile == "ransomware_fast":
+                return AttackScenario(
+                    scenario_id=f"ransomware_payload_{tick}",
+                    name="Fast Ransomware -> Multi-Feeder Rogue Breaker Trip",
+                    attack_type=AttackType.ROGUE_BREAKER_CMD,
+                    start_tick=tick + 1,
+                    duration_ticks=14,
+                    target_assets=["CB_FA", "CB_FB", "CB_FC"],
+                    params={
+                        "breakers": ["CB_FA", "CB_FB", "CB_FC"],
+                        "stagger_ticks": 1,
+                        "source_host": chosen_edge.target,
+                        "operator_id": "ransomware-locker",
+                    },
+                    is_sealed=False,
+                )
             return AttackScenario(
                 scenario_id=f"apt_payload_{tick}",
-                name="APT Lateral Movement -> Coordinated Blind-Trip",
+                name=f"{prof_cfg['label']} Lateral Movement -> Coordinated Blind-Trip",
                 attack_type=AttackType.COORDINATED_BLIND_TRIP,
                 start_tick=tick + 1,
                 duration_ticks=14,
@@ -250,6 +387,11 @@ class CyberKillChainEnv:
         return {
             "intrusion_active": self.intrusion_active,
             "profile": self.profile,
+            "soar_auto_isolate": self.soar_auto_isolate,
+            "available_profiles": {
+                k: {"label": v["label"], "description": v["description"]}
+                for k, v in ADVERSARY_PROFILES.items()
+            },
             "step_count": self.step_count,
             "payload_launched": self.payload_launched,
             "nodes": [asdict(n) for n in self.nodes.values()],
