@@ -7,16 +7,21 @@ pending C_SC_NA_1 control commands.
 
 from __future__ import annotations
 
+import logging
 import math
 from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
+import pandapower as pp
+import pandapower.estimation as pp_est
 
 from src.config import SETTINGS
 from src.grid.moldova_feeder import GridSnapshot
 from src.grid.topology_meta import BUSES, LINES, LINE_BY_BREAKER
 from src.telemetry.iec104 import ControlCommandFrame
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -31,6 +36,15 @@ class CommandDecision:
 
 
 @dataclass
+class WlsEstimationResult:
+    converged: bool
+    bad_data_detected: bool
+    wls_chi2: float
+    removed_measurements: int
+    estimated_buses: dict[str, dict[str, float]] = field(default_factory=dict)
+
+
+@dataclass
 class PhysicsResidualReport:
     chi2_stat: float
     max_z_score: float
@@ -42,6 +56,10 @@ class PhysicsResidualReport:
     topology_mismatch_count: int
     replay_score: float
     frozen_detected: bool
+    wls_converged: bool = False
+    wls_bad_data_detected: bool = False
+    wls_chi2: float = 0.0
+    estimated_buses: dict[str, dict[str, float]] = field(default_factory=dict)
     replayed_rtus: list[str] = field(default_factory=list)
     suspect_assets: list[str] = field(default_factory=list)
     evidence: list[str] = field(default_factory=list)
@@ -50,11 +68,217 @@ class PhysicsResidualReport:
     line_max_z: dict[str, float] = field(default_factory=dict)
 
 
+class WlsStateEstimator:
+    """Network-wide Weighted Least Squares AC state estimator using pandapower.estimation."""
+
+    def __init__(self) -> None:
+        self.net = self._build_static_network()
+        self.bus_idx: dict[str, int] = {str(row["name"]): int(idx) for idx, row in self.net.bus.iterrows()}
+        self.line_idx: dict[str, int] = {str(row["name"]): int(idx) for idx, row in self.net.line.iterrows()}
+        self.switch_idx: dict[str, int] = {str(row["name"]): int(idx) for idx, row in self.net.switch.iterrows()}
+
+    def _build_static_network(self) -> pp.pandapowerNet:
+        net = pp.create_empty_network(sn_mva=25.0, f_hz=50.0, name="Chisinau_Est_WLS_Ref")
+        bus_map: dict[str, int] = {}
+        for b in BUSES:
+            bus_map[b.bus_id] = pp.create_bus(net, vn_kv=b.vn_kv, name=b.bus_id)
+
+        pp.create_ext_grid(
+            net,
+            bus=bus_map["B0_110kV_Moldelectrica"],
+            vm_pu=1.015,
+            va_degree=0.0,
+            name="EXT_Moldelectrica_110kV",
+        )
+        for tid in ("T1_25MVA", "T2_25MVA"):
+            pp.create_transformer_from_parameters(
+                net,
+                hv_bus=bus_map["B0_110kV_Moldelectrica"],
+                lv_bus=bus_map["B1_10kV_Chisinau_Est"],
+                sn_mva=25.0,
+                vn_hv_kv=110.0,
+                vn_lv_kv=10.0,
+                vkr_percent=0.45,
+                vk_percent=10.5,
+                pfe_kw=20.0,
+                i0_percent=0.07,
+                shift_degree=0.0,
+                tap_pos=0,
+                name=tid,
+            )
+        for line in LINES:
+            lidx = pp.create_line_from_parameters(
+                net,
+                from_bus=bus_map[line.from_bus],
+                to_bus=bus_map[line.to_bus],
+                length_km=line.length_km,
+                r_ohm_per_km=line.r_ohm_per_km,
+                x_ohm_per_km=line.x_ohm_per_km,
+                c_nf_per_km=line.c_nf_per_km,
+                max_i_ka=line.max_i_ka,
+                name=line.line_id,
+            )
+            pp.create_switch(
+                net,
+                bus=bus_map[line.from_bus],
+                element=lidx,
+                et="l",
+                closed=line.normally_closed,
+                name=line.breaker_id,
+            )
+        return net
+
+    def estimate(self, obs: GridSnapshot) -> WlsEstimationResult:
+        """Run WLS AC state estimation with chi-squared bad-data detection and reconstruction."""
+        for cb_id, sidx in self.switch_idx.items():
+            self.net.switch.at[sidx, "closed"] = bool(obs.breakers.get(cb_id, True))
+
+        # Reset measurement table cleanly for current tick
+        self.net.measurement.drop(self.net.measurement.index, inplace=True)
+
+        # Populate bus voltage & net injection measurements on energized buses
+        for bmeta in BUSES:
+            bm = obs.buses[bmeta.bus_id]
+            if not bm.energized:
+                continue
+            bidx = self.bus_idx[bmeta.bus_id]
+            pp.create_measurement(
+                self.net, "v", "bus", bm.vm_pu, SETTINGS.sigma_vm_pu, bidx
+            )
+            if bmeta.vn_kv == 10.0 and bmeta.bus_id != "B1_10kV_Chisinau_Est":
+                p_net = bm.p_load_mw - bm.p_gen_mw
+                pp.create_measurement(
+                    self.net, "p", "bus", p_net, max(0.02, SETTINGS.sigma_p_mw * 0.8), bidx
+                )
+                pp.create_measurement(
+                    self.net, "q", "bus", bm.q_load_mvar, max(0.015, SETTINGS.sigma_q_mvar * 0.8), bidx
+                )
+
+        # Populate line power-flow and current measurements on closed energized lines
+        for lmeta in LINES:
+            lm = obs.lines[lmeta.line_id]
+            cb_closed = obs.breakers.get(lmeta.breaker_id, lm.closed)
+            b_from = obs.buses[lmeta.from_bus]
+            b_to = obs.buses[lmeta.to_bus]
+            if not cb_closed or not b_from.energized or not b_to.energized:
+                continue
+            lidx = self.line_idx[lmeta.line_id]
+            pp.create_measurement(self.net, "p", "line", lm.p_from_mw, SETTINGS.sigma_p_mw, lidx, side="from")
+            pp.create_measurement(self.net, "q", "line", lm.q_from_mvar, SETTINGS.sigma_q_mvar, lidx, side="from")
+            pp.create_measurement(self.net, "p", "line", lm.p_to_mw, SETTINGS.sigma_p_mw, lidx, side="to")
+            pp.create_measurement(self.net, "q", "line", lm.q_to_mvar, SETTINGS.sigma_q_mvar, lidx, side="to")
+            if lm.i_from_ka > 0.005:
+                pp.create_measurement(
+                    self.net,
+                    "i",
+                    "line",
+                    lm.i_from_ka * 1000.0,
+                    SETTINGS.sigma_i_ka * 1000.0,
+                    lidx,
+                    side="from",
+                )
+
+        if len(self.net.measurement) < 6:
+            return WlsEstimationResult(False, False, 0.0, 0, {})
+
+        try:
+            converged = bool(
+                pp_est.estimate(
+                    self.net,
+                    algorithm="wls",
+                    init="flat",
+                    calculate_voltage_angles=True,
+                )
+            )
+        except (ValueError, np.linalg.LinAlgError, RuntimeError) as exc:
+            logger.warning("WLS state estimation failed to converge: %s", exc)
+            return WlsEstimationResult(False, False, 0.0, 0, {})
+
+        if not converged:
+            return WlsEstimationResult(False, False, 0.0, 0, {})
+
+        # Compute chi-squared bad-data test and weighted residual norm
+        bad_data = False
+        try:
+            bad_data = bool(pp_est.chi2_analysis(self.net, init="flat", calculate_voltage_angles=True))
+        except (ValueError, np.linalg.LinAlgError, RuntimeError) as exc:
+            logger.warning("WLS chi2_analysis failed: %s", exc)
+
+        wls_chi2 = self._compute_weighted_residual_sum()
+        removed = 0
+        if bad_data:
+            before_count = len(self.net.measurement)
+            try:
+                pp_est.remove_bad_data(self.net, init="flat", calculate_voltage_angles=True)
+                removed = max(0, before_count - len(self.net.measurement))
+            except (ValueError, np.linalg.LinAlgError, RuntimeError) as exc:
+                logger.warning("WLS remove_bad_data failed: %s", exc)
+
+        estimated_buses: dict[str, dict[str, float]] = {}
+        if hasattr(self.net, "res_bus_est") and len(self.net.res_bus_est) > 0:
+            for bmeta in BUSES:
+                bidx = self.bus_idx[bmeta.bus_id]
+                if bidx in self.net.res_bus_est.index:
+                    vm = float(self.net.res_bus_est.at[bidx, "vm_pu"])
+                    pm = float(self.net.res_bus_est.at[bidx, "p_mw"])
+                    qm = float(self.net.res_bus_est.at[bidx, "q_mvar"])
+                    if not (math.isnan(vm) or math.isnan(pm) or math.isnan(qm)):
+                        estimated_buses[bmeta.bus_id] = {
+                            "vm_pu": round(vm, 4),
+                            "p_mw": round(pm, 4),
+                            "q_mvar": round(qm, 4),
+                        }
+
+        return WlsEstimationResult(
+            converged=True,
+            bad_data_detected=bad_data,
+            wls_chi2=round(wls_chi2, 3),
+            removed_measurements=removed,
+            estimated_buses=estimated_buses,
+        )
+
+    def _compute_weighted_residual_sum(self) -> float:
+        """Compute J(x_hat) = sum(((z_i - h_i(x_hat)) / sigma_i)^2) across measurements."""
+        total = 0.0
+        for _, row in self.net.measurement.iterrows():
+            mtype = str(row["measurement_type"])
+            etype = str(row["element_type"])
+            elem = int(row["element"])
+            z_val = float(row["value"])
+            sigma = max(1e-6, float(row["std_dev"]))
+            side = row.get("side")
+
+            h_val: float | None = None
+            if etype == "bus" and elem in self.net.res_bus_est.index:
+                if mtype == "v":
+                    h_val = float(self.net.res_bus_est.at[elem, "vm_pu"])
+                elif mtype == "p":
+                    h_val = float(self.net.res_bus_est.at[elem, "p_mw"])
+                elif mtype == "q":
+                    h_val = float(self.net.res_bus_est.at[elem, "q_mvar"])
+            elif etype == "line" and elem in self.net.res_line_est.index:
+                if mtype == "p":
+                    col = "p_from_mw" if side == "from" else "p_to_mw"
+                    h_val = float(self.net.res_line_est.at[elem, col])
+                elif mtype == "q":
+                    col = "q_from_mvar" if side == "from" else "q_to_mvar"
+                    h_val = float(self.net.res_line_est.at[elem, col])
+                elif mtype == "i":
+                    col = "i_from_ka" if side == "from" else "i_to_ka"
+                    h_val = float(self.net.res_line_est.at[elem, col]) * 1000.0
+
+            if h_val is not None and not math.isnan(h_val):
+                total += ((z_val - h_val) / sigma) ** 2
+        return total
+
+
 class PhysicsResidualDetector:
     """Evaluates AC power-flow physical invariants and temporal noise signatures."""
 
-    def __init__(self, history_window: int = 120):
+    def __init__(self, history_window: int = 120, run_wls: bool = True):
         self.history_window = history_window
+        self.run_wls = run_wls
+        self._wls = WlsStateEstimator() if run_wls else None
         self._rtu_history: dict[str, deque[np.ndarray]] = {}
         self._rtu_sigma: dict[str, np.ndarray] = {}
         self._recent_open_command_ticks: deque[int] = deque(maxlen=12)
@@ -288,6 +512,14 @@ class PhysicsResidualDetector:
             pending_rtu_vecs[rtu] = (hist, vec)
 
         chi2_stat = float(sum(z_squares))
+
+        # 4. Network-wide pandapower WLS AC State Estimation & bad-data reconstruction
+        wls_res = self._wls.estimate(obs) if self._wls is not None else WlsEstimationResult(False, False, 0.0, 0, {})
+        if wls_res.converged and wls_res.bad_data_detected:
+            evidence.append(
+                f"WLS AC state estimation chi2 bad-data flag (J={wls_res.wls_chi2:.1f}, removed={wls_res.removed_measurements})"
+            )
+
         # Prevent history pollution: only archive frames that are neither replayed nor FDI-corrupted
         if max_z < SETTINGS.z_threshold and max_kcl_mw < SETTINGS.kcl_mw_threshold and topo_mismatches == 0:
             for rtu, (hist, vec) in pending_rtu_vecs.items():
@@ -324,6 +556,10 @@ class PhysicsResidualDetector:
             topology_mismatch_count=topo_mismatches,
             replay_score=replay_score,
             frozen_detected=frozen_detected,
+            wls_converged=wls_res.converged,
+            wls_bad_data_detected=wls_res.bad_data_detected,
+            wls_chi2=wls_res.wls_chi2,
+            estimated_buses=wls_res.estimated_buses,
             replayed_rtus=replayed_rtus,
             suspect_assets=sorted(suspect_assets),
             evidence=unique_evidence[:10],

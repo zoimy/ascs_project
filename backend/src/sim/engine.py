@@ -55,6 +55,9 @@ class DigitalTwinEngine:
 
         self.defense_armed: bool = True
         self.flisr_enabled: bool = flisr_enabled
+        self.detector_mode: str = "hybrid"
+        self.z_threshold_override: float | None = None
+        self.ml_threshold_override: float | None = None
         self.running: bool = True
         self.tick_interval_sec: float = SETTINGS.live_tick_interval_sec
 
@@ -281,6 +284,9 @@ class DigitalTwinEngine:
                 obs=obs_snapshot,
                 commands=rx_cmds,
                 defense_armed=self.defense_armed,
+                mode=self.detector_mode,  # type: ignore[arg-type]
+                z_threshold_override=self.z_threshold_override,
+                ml_threshold_override=self.ml_threshold_override,
             )
             self.last_detection_latency_ms = round((time.perf_counter() - t_pub_start) * 1000.0, 3)
 
@@ -534,6 +540,10 @@ class DigitalTwinEngine:
                 "max_kcl_mw": detection.max_kcl_mw,
                 "replay_score": detection.replay_score,
                 "topology_mismatch_count": detection.topology_mismatch_count,
+                "wls_converged": detection.wls_converged,
+                "wls_bad_data_detected": detection.wls_bad_data_detected,
+                "wls_chi2": detection.wls_chi2,
+                "estimated_buses": detection.estimated_buses,
                 "detection_latency_ms": self.last_detection_latency_ms,
                 "rtu_latency_ms": dict(self.rtu_latency_ms),
                 "affected_assets": detection.affected_assets,
