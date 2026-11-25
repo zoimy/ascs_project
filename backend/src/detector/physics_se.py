@@ -282,11 +282,13 @@ class PhysicsResidualDetector:
         self._rtu_history: dict[str, deque[np.ndarray]] = {}
         self._rtu_sigma: dict[str, np.ndarray] = {}
         self._recent_open_command_ticks: deque[int] = deque(maxlen=12)
+        self._sbo_selected: dict[str, tuple[int, str, str]] = {}
         self._build_rtu_schemas()
 
     def reset(self) -> None:
         self._rtu_history.clear()
         self._recent_open_command_ticks.clear()
+        self._sbo_selected.clear()
 
     def _build_rtu_schemas(self) -> None:
         """Group measurable channels by RTU for per-RTU replay checks."""
@@ -579,13 +581,57 @@ class PhysicsResidualDetector:
         rogue_detected = False
         evidence: list[str] = []
 
-        open_cmds_this_tick = [c for c in commands if c.command == "OPEN"]
+        open_cmds_this_tick = [
+            c for c in commands if c.command == "OPEN" and c.qualifier == "EXECUTE"
+        ]
         for _ in open_cmds_this_tick:
             self._recent_open_command_ticks.append(tick)
 
         recent_burst = sum(1 for t in self._recent_open_command_ticks if (tick - t) <= 2)
 
         for cmd in commands:
+            # IEC-104 Select-Before-Operate (SBO) SELECT phase
+            if cmd.qualifier == "SELECT":
+                if cmd.cot != 6:
+                    rogue_detected = True
+                    reason = f"IEC-104 SBO SELECT on {cmd.breaker_id} rejected: invalid COT={cmd.cot} (expected 6)"
+                    evidence.append(reason)
+                    decisions.append(
+                        CommandDecision(
+                            breaker_id=cmd.breaker_id,
+                            command=f"SELECT:{cmd.command}",
+                            decision="BLOCK" if defense_armed else "ALLOW",
+                            reason=reason,
+                            physical_fault_present=False,
+                            source_host=cmd.source_host,
+                            operator_id=cmd.operator_id,
+                        )
+                    )
+                else:
+                    self._sbo_selected[cmd.breaker_id] = (tick, cmd.source_host, cmd.operator_id)
+                    decisions.append(
+                        CommandDecision(
+                            breaker_id=cmd.breaker_id,
+                            command=f"SELECT:{cmd.command}",
+                            decision="ALLOW",
+                            reason=f"IEC-104 SBO SELECT confirmed (COT=7) for {cmd.breaker_id}",
+                            physical_fault_present=False,
+                            source_host=cmd.source_host,
+                            operator_id=cmd.operator_id,
+                        )
+                    )
+                continue
+
+            # Check whether a valid prior SELECT handshake exists for EXECUTE commands
+            sel_rec = self._sbo_selected.pop(cmd.breaker_id, None)
+            sbo_valid = (
+                sel_rec is not None
+                and (tick - sel_rec[0]) <= 2
+                and sel_rec[1] == cmd.source_host
+                and sel_rec[2] == cmd.operator_id
+                and cmd.cot == 6
+            )
+
             if cmd.command == "CLOSE":
                 decisions.append(
                     CommandDecision(
@@ -664,9 +710,10 @@ class PhysicsResidualDetector:
             else:
                 rogue_detected = True
                 action_str = "BLOCK" if defense_armed else "ALLOW"
+                sbo_note = "" if sbo_valid else "; IEC-104 SBO violation (direct EXECUTE without prior SELECT)"
                 reason = (
                     f"Rogue OPEN on {cmd.breaker_id} from {cmd.source_host}: {fault_detail}, "
-                    f"maintenance_authorized={cmd.maintenance_authorized}"
+                    f"maintenance_authorized={cmd.maintenance_authorized}{sbo_note}"
                 )
                 evidence.append(reason)
                 decisions.append(

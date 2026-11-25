@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections import deque
 from dataclasses import asdict
 from typing import Any
 
+import numpy as np
 import simpy
 
 from src.attacks.sealed_library import SealedAttackEngine, build_public_demo_scenario
@@ -15,11 +17,13 @@ from src.config import SETTINGS
 from src.cyber.lateral_movement import CyberKillChainEnv
 from src.detector.anomaly_model import DetectionResult, HybridPhysicsAnomalyDetector
 from src.grid.moldova_feeder import GridSnapshot, MoldovaFeederTwin
-from src.grid.topology_meta import LINES, LINE_BY_BREAKER
+from src.grid.topology_meta import BUSES, LINES, LINE_BY_BREAKER
 from src.telemetry.bus import TelemetryBus
 from src.telemetry.iec104 import (
     ControlCommandFrame,
     IOA_MAP,
+    MeasurementFrame,
+    SinglePointFrame,
     decode_frames_to_snapshot,
     encode_snapshot_to_frames,
 )
@@ -59,8 +63,19 @@ class DigitalTwinEngine:
 
         self.tick: int = 0
         self.sim_hour: float = start_hour
+        self._net_rng = np.random.default_rng(seed + 303)
+        self._rtu_ids = sorted({b.rtu_id for b in BUSES} | {l.rtu_id for l in LINES})
+        self.rtu_latency_ms: dict[str, float] = {r: 12.0 for r in self._rtu_ids}
+        self.last_detection_latency_ms: float = 0.0
         self._env = simpy.Environment()
         self._sim_proc = self._env.process(self._clock_process())
+        self._rtu_proc = self._env.process(self._rtu_network_process())
+
+        # Subscribe detector consumer inbox directly to TelemetryBus (true MQTT/bus round-trip)
+        self._rx_me_frames: list[MeasurementFrame] = []
+        self._rx_sp_frames: list[SinglePointFrame] = []
+        self._rx_cmd_frames: list[ControlCommandFrame] = []
+        self.bus.subscribe(f"{self.bus.topic_prefix}/#", self._on_bus_frame)
 
         self._pending_commands: list[ControlCommandFrame] = []
         self._history: deque[dict[str, Any]] = deque(maxlen=120)
@@ -79,6 +94,25 @@ class DigitalTwinEngine:
         while True:
             yield self._env.timeout(1)
 
+    def _rtu_network_process(self):
+        """SimPy process modeling per-RTU polling delay & WAN jitter (ms)."""
+        while True:
+            for rtu in self._rtu_ids:
+                base_ms = 8.0 if rtu == "RTU-SUB" else 18.0
+                jitter = float(self._net_rng.normal(0.0, 3.2))
+                self.rtu_latency_ms[rtu] = round(max(2.0, base_ms + jitter), 2)
+            yield self._env.timeout(1)
+
+    def _on_bus_frame(self, topic: str, payload: dict[str, Any]) -> None:
+        """TelemetryBus subscriber callback reconstructing IEC-104 frames from wire JSON."""
+        asdu = payload.get("asdu_type")
+        if asdu == "M_ME_NC_1":
+            self._rx_me_frames.append(MeasurementFrame.model_validate(payload))
+        elif asdu == "M_SP_NA_1":
+            self._rx_sp_frames.append(SinglePointFrame.model_validate(payload))
+        elif asdu == "C_SC_NA_1":
+            self._rx_cmd_frames.append(ControlCommandFrame.model_validate(payload))
+
     def reset(self, start_hour: float | None = None, seed: int | None = None) -> dict[str, Any]:
         with self._lock:
             if seed is not None:
@@ -93,8 +127,14 @@ class DigitalTwinEngine:
 
             self.tick = 0
             self.sim_hour = self.start_hour
+            self._net_rng = np.random.default_rng(self.seed + 303)
             self._env = simpy.Environment()
             self._sim_proc = self._env.process(self._clock_process())
+            self._rtu_proc = self._env.process(self._rtu_network_process())
+            self._rx_me_frames.clear()
+            self._rx_sp_frames.clear()
+            self._rx_cmd_frames.clear()
+            self.last_detection_latency_ms = 0.0
             self._pending_commands.clear()
             self._history.clear()
             self._alerts.clear()
@@ -119,13 +159,38 @@ class DigitalTwinEngine:
         with self._lock:
             lmeta = LINE_BY_BREAKER.get(breaker_id)
             rtu_id = lmeta.rtu_id if lmeta else "RTU-SUB"
+            cmd_dir: str = "CLOSE" if command.upper() == "CLOSE" else "OPEN"
+            if maintenance_authorized:
+                # Authorized operator follows IEC-104 Select-Before-Operate (SELECT -> EXECUTE)
+                sel_id = f"sbo-{self.tick + 1}-{breaker_id}"
+                self._pending_commands.append(
+                    ControlCommandFrame(
+                        ioa=IOA_MAP[(breaker_id, "status")],
+                        cot=6,
+                        qualifier="SELECT",
+                        sbo_select_id=sel_id,
+                        tick=self.tick + 1,
+                        rtu_id=rtu_id,
+                        breaker_id=breaker_id,
+                        command=cmd_dir,  # type: ignore[arg-type]
+                        source_host=source_host,
+                        operator_id=operator_id,
+                        maintenance_authorized=True,
+                        reason="sbo_select_manual_operator",
+                    )
+                )
+            else:
+                sel_id = None
             self._pending_commands.append(
                 ControlCommandFrame(
                     ioa=IOA_MAP[(breaker_id, "status")],
+                    cot=6,
+                    qualifier="EXECUTE",
+                    sbo_select_id=sel_id,
                     tick=self.tick + 1,
                     rtu_id=rtu_id,
                     breaker_id=breaker_id,
-                    command="CLOSE" if command.upper() == "CLOSE" else "OPEN",
+                    command=cmd_dir,  # type: ignore[arg-type]
                     source_host=source_host,
                     operator_id=operator_id,
                     maintenance_authorized=maintenance_authorized,
@@ -203,24 +268,34 @@ class DigitalTwinEngine:
             all_commands = list(self._pending_commands) + list(wire.commands)
             self._pending_commands.clear()
 
-            # 6. Publish IEC-104 frames onto MQTT / in-process bus
+            # 6. Publish IEC-104 frames onto MQTT / in-process bus & consume via subscriber inbox
+            self._rx_me_frames.clear()
+            self._rx_sp_frames.clear()
+            self._rx_cmd_frames.clear()
+            t_pub_start = time.perf_counter()
             self._publish_frames(wire, all_commands)
 
-            # 7. Reconstruct observed telemetry strictly from wire frames & run detector
-            obs_snapshot = decode_frames_to_snapshot(noisy, wire.me_frames, wire.sp_frames)
+            # 7. Reconstruct observed telemetry strictly from bus-subscribed wire frames & run detector
+            rx_me = list(self._rx_me_frames)
+            rx_sp = list(self._rx_sp_frames)
+            rx_cmds = list(self._rx_cmd_frames)
+            obs_snapshot = decode_frames_to_snapshot(noisy, rx_me, rx_sp)
             detection: DetectionResult = self.detector.detect(
                 obs=obs_snapshot,
-                commands=all_commands,
+                commands=rx_cmds,
                 defense_armed=self.defense_armed,
                 mode=self.detector_mode,  # type: ignore[arg-type]
                 z_threshold_override=self.z_threshold_override,
                 ml_threshold_override=self.ml_threshold_override,
             )
+            self.last_detection_latency_ms = round((time.perf_counter() - t_pub_start) * 1000.0, 3)
 
-            # 8. Actuate allowed breaker commands on physical pandapower grid
+            # 8. Actuate allowed EXECUTE breaker commands on physical pandapower grid
             topology_changed = False
-            for idx, cmd in enumerate(all_commands):
+            for idx, cmd in enumerate(rx_cmds):
                 dec = detection.command_decisions[idx]
+                if cmd.qualifier == "SELECT":
+                    continue
                 if dec.decision == "ALLOW":
                     want_closed = cmd.command == "CLOSE"
                     if self.feeder.get_breaker_states().get(cmd.breaker_id) != want_closed:
@@ -358,13 +433,12 @@ class DigitalTwinEngine:
             self.bus.publish(f"status/{sp.rtu_id}/{sp.breaker_id}", payload)
 
         for me in wire.me_frames:
-            if me.metric in ("vm_pu", "p_from_mw", "i_from_ka", "p_mw"):
-                payload = me.model_dump()
-                if me.ioa in wire.tampered_ioas:
-                    payload["wire_tag"] = "FDI_TAMPERED"
-                elif me.ioa in wire.replayed_ioas:
-                    payload["wire_tag"] = "REPLAYED"
-                self.bus.publish(f"telemetry/{me.rtu_id}/{me.asset_id}/{me.metric}", payload)
+            payload = me.model_dump()
+            if me.ioa in wire.tampered_ioas:
+                payload["wire_tag"] = "FDI_TAMPERED"
+            elif me.ioa in wire.replayed_ioas:
+                payload["wire_tag"] = "REPLAYED"
+            self.bus.publish(f"telemetry/{me.rtu_id}/{me.asset_id}/{me.metric}", payload)
 
         for cmd in commands:
             self.bus.publish(f"command/{cmd.rtu_id}/{cmd.breaker_id}", cmd.model_dump())
@@ -470,6 +544,8 @@ class DigitalTwinEngine:
                 "wls_bad_data_detected": detection.wls_bad_data_detected,
                 "wls_chi2": detection.wls_chi2,
                 "estimated_buses": detection.estimated_buses,
+                "detection_latency_ms": self.last_detection_latency_ms,
+                "rtu_latency_ms": dict(self.rtu_latency_ms),
                 "affected_assets": detection.affected_assets,
                 "evidence": detection.evidence,
                 "command_decisions": [asdict(d) for d in detection.command_decisions],

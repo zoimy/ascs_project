@@ -15,7 +15,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from src.attacks.sealed_library import get_sealed_benchmark_suite, load_scenarios_from_json
+from src.attacks.sealed_library import (
+    build_public_demo_scenario,
+    get_sealed_benchmark_suite,
+    load_scenarios_from_json,
+)
 from src.attacks.taxonomy import AttackScenario, AttackType
 from src.config import SETTINGS
 from src.detector.anomaly_model import HybridPhysicsAnomalyDetector
@@ -56,7 +60,7 @@ def _run_episode(
     detector_mode: str = "hybrid",
     z_threshold_override: float | None = None,
     ml_threshold_override: float | None = None,
-) -> tuple[float, list[tuple[int, bool, bool, str]], int]:
+) -> tuple[float, list[tuple[int, bool, bool, str]], int, float]:
     """Run a single deterministic SimPy episode with defense_armed=True/False."""
     bus = TelemetryBus(enable_mqtt_probe=False)
     engine = DigitalTwinEngine(
@@ -75,9 +79,12 @@ def _run_episode(
         engine.add_scenario(scenario)
 
     tick_records: list[tuple[int, bool, bool, str]] = []
+    wall_latencies_ms: list[float] = []
     for _ in range(episode_ticks):
         state = engine.step_once()
         det = state["detection"]
+        if "detection_latency_ms" in det:
+            wall_latencies_ms.append(float(det["detection_latency_ms"]))
         gt_attack = scenario.is_cyber_attack and scenario.is_active(state["tick"])
         pred_alert = bool(det["is_alert"])
         pred_type = str(det["predicted_attack"])
@@ -85,7 +92,8 @@ def _run_episode(
 
     mwh_shed = float(engine.last_state["kpis"]["cumulative_mwh_shed"]) if engine.last_state else 0.0
     blocked = engine.blocked_commands_total
-    return mwh_shed, tick_records, blocked
+    mean_wall_ms = round(statistics.mean(wall_latencies_ms), 3) if wall_latencies_ms else 0.0
+    return mwh_shed, tick_records, blocked, mean_wall_ms
 
 
 def run_sealed_benchmark(
@@ -104,12 +112,13 @@ def run_sealed_benchmark(
         else get_sealed_benchmark_suite(master_seed=master_seed)
     )
     scenario_results: list[ScenarioBenchmarkResult] = []
+    episode_wall_latencies: list[float] = []
 
     for idx, (scenario, ep_ticks, start_hr) in enumerate(suite):
         ep_seed = master_seed + idx * 17
 
         # Run A: Without detector (defense bypassed)
-        mwh_no_det, _, _ = _run_episode(
+        mwh_no_det, _, _, _ = _run_episode(
             scenario=scenario,
             episode_ticks=ep_ticks,
             start_hour=start_hr,
@@ -119,7 +128,7 @@ def run_sealed_benchmark(
         )
 
         # Run B: With Physics + ML detector armed
-        mwh_with_det, records, blocked = _run_episode(
+        mwh_with_det, records, blocked, mean_wall_ms = _run_episode(
             scenario=scenario,
             episode_ticks=ep_ticks,
             start_hour=start_hr,
@@ -127,6 +136,7 @@ def run_sealed_benchmark(
             detector=detector,
             defense_armed=True,
         )
+        episode_wall_latencies.append(mean_wall_ms)
 
         tp = fp = fn = tn = 0
         first_detect_tick: int | None = None
@@ -268,6 +278,7 @@ def run_sealed_benchmark(
             "classification_accuracy": round(classification_acc, 4),
             "mean_detection_latency_ticks": round(statistics.mean(all_latencies), 3) if all_latencies else None,
             "mean_detection_latency_sim_min": round(statistics.mean(all_latencies) * SETTINGS.sim_dt_minutes, 2) if all_latencies else None,
+            "mean_wall_latency_ms": round(statistics.mean(episode_wall_latencies), 3) if episode_wall_latencies else 0.0,
             "mwh_shed_no_detector": round(total_mwh_no_det, 3),
             "mwh_shed_with_detector": round(total_mwh_with_det, 3),
             "mwh_saved": round(total_mwh_saved, 3),
@@ -323,7 +334,7 @@ def run_flisr_comparison(master_seed: int = 2026) -> dict[str, Any]:
 
     for idx, (sc, ep_ticks, start_hr) in enumerate(scenarios):
         ep_seed = master_seed + idx * 23
-        mwh_no_flisr, _, _ = _run_episode(
+        mwh_no_flisr, _, _, _ = _run_episode(
             scenario=sc,
             episode_ticks=ep_ticks,
             start_hour=start_hr,
@@ -332,7 +343,7 @@ def run_flisr_comparison(master_seed: int = 2026) -> dict[str, Any]:
             defense_armed=False,
             flisr_enabled=False,
         )
-        mwh_with_flisr, _, _ = _run_episode(
+        mwh_with_flisr, _, _, _ = _run_episode(
             scenario=sc,
             episode_ticks=ep_ticks,
             start_hour=start_hr,
@@ -439,7 +450,7 @@ def run_ablation_benchmark(master_seed: int = 2026) -> dict[str, Any]:
         tp_ticks = fp_ticks = fn_ticks = tn_ticks = 0
         latencies: list[int] = []
         for idx, (sc, ep_ticks, start_hr) in enumerate(ablation_suite):
-            _, records, _ = _run_episode(
+            _, records, _, _ = _run_episode(
                 scenario=sc,
                 episode_ticks=ep_ticks,
                 start_hour=start_hr,
@@ -483,7 +494,7 @@ def run_ablation_benchmark(master_seed: int = 2026) -> dict[str, Any]:
     for z_thresh in (2.5, 3.5, 4.6, 6.0, 8.0):
         tp_t = fp_t = fn_t = tn_t = 0
         for idx, (sc, ep_ticks, start_hr) in enumerate(ablation_suite):
-            _, records, _ = _run_episode(
+            _, records, _, _ = _run_episode(
                 scenario=sc,
                 episode_ticks=ep_ticks,
                 start_hour=start_hr,
@@ -510,6 +521,95 @@ def run_ablation_benchmark(master_seed: int = 2026) -> dict[str, Any]:
         "master_seed": master_seed,
         "modes": modes_summary,
         "roc_sweep": roc_sweep,
+    }
+
+
+def run_ab_live_comparison(
+    kind: str = "COORDINATED_BLIND_TRIP",
+    seed: int = 2026,
+    ticks: int = 20,
+) -> dict[str, Any]:
+    """Run an attack simultaneously on two synced twins: Unprotected SCADA vs. Physics-Guarded Twin."""
+    detector_a = HybridPhysicsAnomalyDetector(random_state=seed)
+    detector_a.fit_clean_baseline(num_ticks=240, seed=seed + 800)
+    detector_b = HybridPhysicsAnomalyDetector(random_state=seed)
+    detector_b.scaler = detector_a.scaler
+    detector_b.model = detector_a.model
+    detector_b.ml_threshold = detector_a.ml_threshold
+    detector_b.is_fitted = True
+
+    bus_a = TelemetryBus(enable_mqtt_probe=False)
+    bus_b = TelemetryBus(enable_mqtt_probe=False)
+    twin_unprotected = DigitalTwinEngine(seed=seed, start_hour=10.0, detector=detector_a, telemetry_bus=bus_a)
+    twin_protected = DigitalTwinEngine(seed=seed, start_hour=10.0, detector=detector_b, telemetry_bus=bus_b)
+    twin_unprotected.defense_armed = False
+    twin_protected.defense_armed = True
+
+    attack_tick = 4
+    sc_a = build_public_demo_scenario(kind, current_tick=attack_tick)
+    sc_b = build_public_demo_scenario(kind, current_tick=attack_tick)
+    if sc_a is None or sc_b is None:
+        raise ValueError(f"Unsupported A/B comparison attack kind: '{kind}'")
+    twin_unprotected.add_scenario(sc_a)
+    twin_protected.add_scenario(sc_b)
+
+    frames: list[dict[str, Any]] = []
+    hosp_blackout_unprot = 0
+    hosp_blackout_prot = 0
+
+    for _ in range(max(8, min(60, ticks))):
+        st_a = twin_unprotected.step_once()
+        st_b = twin_protected.step_once()
+
+        hosp_a = bool(st_a["buses"]["B3_10kV_Spital_Regional"]["energized"])
+        hosp_b = bool(st_b["buses"]["B3_10kV_Spital_Regional"]["energized"])
+        if not hosp_a:
+            hosp_blackout_unprot += 1
+        if not hosp_b:
+            hosp_blackout_prot += 1
+
+        mwh_a = float(st_a["kpis"]["cumulative_mwh_shed"])
+        mwh_b = float(st_b["kpis"]["cumulative_mwh_shed"])
+        frames.append({
+            "tick": st_a["tick"],
+            "sim_time_str": st_a["sim_time_str"],
+            "unprotected": {
+                "hospital_energized": hosp_a,
+                "cb_fa_closed": bool(st_a["lines"]["L_FA_HEAD"]["true_closed"]),
+                "cb_fb_closed": bool(st_a["lines"]["L_FB_HEAD"]["true_closed"]),
+                "unsupplied_mw": st_a["kpis"]["unsupplied_mw"],
+                "total_served_mw": st_a["kpis"]["total_served_mw"],
+                "cumulative_mwh_shed": mwh_a,
+            },
+            "protected": {
+                "hospital_energized": hosp_b,
+                "cb_fa_closed": bool(st_b["lines"]["L_FA_HEAD"]["true_closed"]),
+                "cb_fb_closed": bool(st_b["lines"]["L_FB_HEAD"]["true_closed"]),
+                "unsupplied_mw": st_b["kpis"]["unsupplied_mw"],
+                "total_served_mw": st_b["kpis"]["total_served_mw"],
+                "cumulative_mwh_shed": mwh_b,
+                "blocked_commands_total": st_b["kpis"]["blocked_commands_total"],
+                "is_alert": bool(st_b["detection"]["is_alert"]),
+                "predicted_attack": st_b["detection"]["predicted_attack"],
+            },
+            "mwh_saved_so_far": round(max(0.0, mwh_a - mwh_b), 4),
+        })
+
+    final_a = frames[-1]["unprotected"]["cumulative_mwh_shed"] if frames else 0.0
+    final_b = frames[-1]["protected"]["cumulative_mwh_shed"] if frames else 0.0
+    return {
+        "kind": kind,
+        "seed": seed,
+        "ticks": len(frames),
+        "summary": {
+            "mwh_shed_unprotected": round(final_a, 4),
+            "mwh_shed_protected": round(final_b, 4),
+            "mwh_saved": round(max(0.0, final_a - final_b), 4),
+            "hospital_blackout_ticks_unprotected": hosp_blackout_unprot,
+            "hospital_blackout_ticks_protected": hosp_blackout_prot,
+            "blocked_commands": frames[-1]["protected"]["blocked_commands_total"] if frames else 0,
+        },
+        "frames": frames,
     }
 
 

@@ -52,7 +52,9 @@ class ControlCommandFrame(BaseModel):
     asdu_type: Literal["C_SC_NA_1"] = "C_SC_NA_1"
     ioa: int
     ca: int = 1041
-    cot: int = 6  # 6 = activation
+    cot: int = 6  # 6 = activation, 7 = activation confirmation
+    qualifier: Literal["SELECT", "EXECUTE"] = "EXECUTE"
+    sbo_select_id: str | None = None
     tick: int
     rtu_id: str
     breaker_id: str

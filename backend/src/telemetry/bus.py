@@ -63,6 +63,7 @@ class TelemetryBus:
 
         try:
             client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="moldova-scada-twin")
+            client.on_message = self._on_mqtt_message
             client.connect(self.host, self.port, keepalive=30)
             client.loop_start()
             self._client = client
@@ -72,6 +73,16 @@ class TelemetryBus:
             logger.warning("MQTT connection failed (%s); using in-process fallback", exc)
             self._client = None
             self.mode = "in-process-fallback"
+
+    def _on_mqtt_message(self, _client: mqtt.Client, _userdata: Any, msg: mqtt.MQTTMessage) -> None:
+        try:
+            payload = json.loads(msg.payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            logger.warning("Malformed MQTT payload on %s: %s", msg.topic, exc)
+            return
+        for pattern, cb in self._subscribers:
+            if _topic_matches(pattern, msg.topic):
+                cb(msg.topic, payload)
 
     def subscribe(self, topic_pattern: str, callback: Callable[[str, dict[str, Any]], None]) -> None:
         self._subscribers.append((topic_pattern, callback))
@@ -87,9 +98,10 @@ class TelemetryBus:
         if self._client is not None:
             try:
                 self._client.publish(topic, json.dumps(payload), qos=0)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("MQTT publish failed on %s: %s", topic, exc)
 
+        # Always dispatch locally in-process as well so synchronous simulation ticks receive frames deterministically
         for pattern, cb in self._subscribers:
             if _topic_matches(pattern, topic):
                 cb(topic, payload)
