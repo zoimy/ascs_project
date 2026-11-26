@@ -84,18 +84,18 @@ export function CyberKillChainView({
         <div className="flex flex-wrap items-center justify-between gap-3 mb-2 shrink-0">
           <div>
             <h2 className="text-[15px] font-semibold text-[var(--ink-1)]">
-              IT → OT Lateral Movement Topology (CyberBattleSim Stage)
+              Hacker Path from Office Network to Substation
             </h2>
             <p className="text-xs text-[var(--ink-3)]">
-              Adversary path from L4 Corporate IT through DMZ into L3 SCADA &amp; L1 Field RTUs. Click any node to isolate it.
+              Watch how a hacker moves step by step from corporate IT toward the power switches. Click any computer to disconnect it.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <select
-              aria-label="Adversary profile"
+              aria-label="Hacker behavior"
               value={selectedProfile}
               onChange={(e) => setSelectedProfile(e.target.value)}
-              className="soc-btn-outline px-3 py-1.5 rounded-full text-xs bg-[var(--bg-inset)] text-[var(--ink-1)] cursor-pointer"
+              className="soc-btn-outline px-3 py-1.5 rounded-lg text-xs bg-[var(--bg-inset)] text-[var(--ink-1)] cursor-pointer"
             >
               {Object.entries(
                 cyber.available_profiles ?? {
@@ -111,9 +111,9 @@ export function CyberKillChainView({
             </select>
             <button
               onClick={() => onCyberAction("start_intrusion", undefined, { profile: selectedProfile })}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-red-600/12 text-red-700 dark:text-red-300 border border-red-600/30 hover:bg-red-600/20 font-medium cursor-pointer"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-red-600/12 text-red-700 dark:text-red-300 border border-red-600/30 hover:bg-red-600/20 font-medium cursor-pointer"
             >
-              <Bug className="h-3.5 w-3.5" /> Launch Intrusion
+              <Bug className="h-3.5 w-3.5" /> Start Hack
             </button>
             <button
               onClick={() =>
@@ -121,30 +121,30 @@ export function CyberKillChainView({
                   soarAutoIsolate: !cyber.soar_auto_isolate,
                 })
               }
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border font-medium cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium cursor-pointer ${
                 cyber.soar_auto_isolate
                   ? "bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border-emerald-600/40"
                   : "soc-btn-outline"
               }`}
-              title="Automatically isolate compromised OT pivot nodes when the physics detector blocks a rogue command"
+              title="Automatically disconnect compromised computers when GridShield detects an attack"
             >
-              <Shield className="h-3.5 w-3.5" /> SOAR Auto-Isolate: {cyber.soar_auto_isolate ? "ON" : "OFF"}
+              <Shield className="h-3.5 w-3.5" /> Auto-Isolate Hacked PC: {cyber.soar_auto_isolate ? "ON" : "OFF"}
             </button>
             <button
               onClick={() => onCyberAction("step")}
-              className="soc-btn-outline flex items-center gap-1.5 px-3 py-1.5 rounded-full cursor-pointer"
+              className="soc-btn-outline flex items-center gap-1.5 px-3 py-1.5 rounded-lg cursor-pointer"
             >
-              <StepForward className="h-3.5 w-3.5" /> Step Hop
+              <StepForward className="h-3.5 w-3.5" /> Next Step
             </button>
             <button
               onClick={() => onCyberAction("reset")}
-              className="soc-btn-outline flex items-center gap-1.5 px-3 py-1.5 rounded-full cursor-pointer"
+              className="soc-btn-outline flex items-center gap-1.5 px-3 py-1.5 rounded-lg cursor-pointer"
             >
-              <RotateCcw className="h-3.5 w-3.5" /> Reset Graph
+              <RotateCcw className="h-3.5 w-3.5" /> Reset
             </button>
             <button
               onClick={() => setIsFullscreen((v) => !v)}
-              className="soc-btn-outline flex items-center gap-1.5 px-3 py-1.5 rounded-full cursor-pointer"
+              className="soc-btn-outline flex items-center gap-1.5 px-3 py-1.5 rounded-lg cursor-pointer"
               title={isFullscreen ? "Exit Full Size (Esc)" : "Open Full Size"}
             >
               {isFullscreen ? (

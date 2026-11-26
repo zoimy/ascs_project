@@ -51,33 +51,33 @@ export function AbSplitView() {
         <div>
           <h3 className="text-[14px] font-semibold text-[var(--ink-1)] flex items-center gap-2">
             <SplitSquareHorizontal className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
-            Live Side-by-Side A/B Split Replay
+            Side-by-Side Attack Replay
           </h3>
           <p className="text-xs text-[var(--ink-3)]">
-            Run the exact same attack simultaneously on an unprotected SCADA feeder vs. the physics-guarded twin.
+            Run the exact same cyber attack on an unprotected grid vs. our protected GridShield twin.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <select
-            aria-label="A/B attack scenario"
+            aria-label="Attack scenario"
             value={kind}
             onChange={(e) => setKind(e.target.value)}
-            className="soc-btn-outline px-3 py-1.5 rounded-full bg-[var(--bg-inset)] text-[var(--ink-1)] cursor-pointer"
+            className="soc-btn-outline px-3 py-1.5 rounded-lg bg-[var(--bg-inset)] text-[var(--ink-1)] cursor-pointer"
           >
-            <option value="COORDINATED_BLIND_TRIP">Coordinated Blind-Trip (Replay + Dual Trip)</option>
-            <option value="ROGUE_BREAKER_CMD">Rogue Breaker Trip (Hospital CB_FA)</option>
-            <option value="FDI_MEASUREMENT">Stealthy FDI Measurement Spoof</option>
-            <option value="REPLAY_TELEMETRY">RTU Telemetry Replay</option>
+            <option value="COORDINATED_BLIND_TRIP">Stealth Blackout (Freeze Screen + Cut)</option>
+            <option value="ROGUE_BREAKER_CMD">Cut Hospital Power</option>
+            <option value="FDI_MEASUREMENT">Fake Sensor Readings</option>
+            <option value="REPLAY_TELEMETRY">Freeze Operator Screen</option>
           </select>
 
           <button
             onClick={handleRun}
             disabled={loading}
-            className="soc-btn-forest flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-medium cursor-pointer disabled:opacity-50"
+            className="soc-btn-forest flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-medium cursor-pointer disabled:opacity-50"
           >
             {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-            Run A/B Split
+            Run Comparison
           </button>
         </div>
       </div>
@@ -87,7 +87,7 @@ export function AbSplitView() {
           <div className="flex items-center gap-3 text-xs">
             <button
               onClick={() => setPlaying((p) => !p)}
-              className="soc-btn-outline flex items-center gap-1 px-2.5 py-1 rounded-full cursor-pointer"
+              className="soc-btn-outline flex items-center gap-1 px-2.5 py-1 rounded-lg cursor-pointer"
             >
               {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               {playing ? "Pause" : "Play"}
