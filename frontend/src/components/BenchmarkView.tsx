@@ -30,10 +30,12 @@ export function BenchmarkView({ report, running, isDark, onRunBenchmark }: Bench
   const [seed, setSeed] = useState<number>(2026);
   const [ablation, setAblation] = useState<AblationReport | null>(null);
   const [ablationRunning, setAblationRunning] = useState(false);
+  const [ablationError, setAblationError] = useState<string | null>(null);
   const s = report?.summary;
 
   const handleRunAblation = async () => {
     setAblationRunning(true);
+    setAblationError(null);
     try {
       const res = await fetch("/api/benchmark/ablation", {
         method: "POST",
@@ -42,7 +44,13 @@ export function BenchmarkView({ report, running, isDark, onRunBenchmark }: Bench
       });
       if (res.ok) {
         setAblation(await res.json());
+      } else if (res.status === 409) {
+        setAblationError("Another test run is in progress. Try again when it finishes.");
+      } else {
+        setAblationError(`Comparison failed (HTTP ${res.status}).`);
       }
+    } catch {
+      setAblationError("Backend unreachable.");
     } finally {
       setAblationRunning(false);
     }
@@ -148,8 +156,8 @@ export function BenchmarkView({ report, running, isDark, onRunBenchmark }: Bench
             Before vs. After Proof &amp; Full Test Results
           </h2>
           <p className="text-xs text-[var(--ink-3)]">
-            Tests {s?.cyber_scenarios ?? 17} different cyber attacks +{" "}
-            {s?.benign_control_scenarios ?? 4} safe overload tests to prove zero false alarms.
+            Tests {s?.cyber_scenarios ?? 25} hidden cyber attacks +{" "}
+            {s?.benign_control_scenarios ?? 7} normal-day controls (incl. a real overload trip) to prove zero false alarms.
           </p>
         </div>
 
@@ -220,6 +228,9 @@ export function BenchmarkView({ report, running, isDark, onRunBenchmark }: Bench
             )}
           </button>
         </div>
+        {ablationError && (
+          <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">{ablationError}</p>
+        )}
       </div>
 
       <AbSplitView />
@@ -316,7 +327,7 @@ export function BenchmarkView({ report, running, isDark, onRunBenchmark }: Bench
 
       {!report || !s ? (
         <div className="soc-card p-10 text-center text-[var(--ink-3)] text-sm">
-          Click "Run Sealed Evaluation" to execute the full paired A/B benchmark and compute TPR, FPR, F1, detection latency, and MWh saved.
+          Click "Run Full Test Suite" to execute the full paired A/B benchmark and compute TPR, FPR, F1, detection latency, and MWh saved. It takes about 8–10 minutes.
         </div>
       ) : (
         <>

@@ -63,3 +63,23 @@ def test_api_endpoints_and_websocket():
             assert msg["type"] == "tick"
             assert "kpis" in msg["data"]
             assert "bus_kcl_mw" in msg["data"]["detection"]
+
+
+def test_only_one_benchmark_runs_at_a_time():
+    import src.api.app as api
+
+    with TestClient(app) as client:
+        assert client.get("/api/benchmark/latest").json()["running"] is None
+
+        # Simulate a sealed run in progress (a real one takes ~8 min)
+        api.runtime.benchmark_running = "sealed"
+        try:
+            for path in ("/api/benchmark/run", "/api/benchmark/ablation"):
+                r = client.post(path, json={"seed": 2026})
+                assert r.status_code == 409
+                assert "already running" in r.json()["detail"]
+            assert client.get("/api/benchmark/latest").json()["running"] == "sealed"
+        finally:
+            api.runtime.benchmark_running = None
+        # The rejected requests must not have released or stolen the slot
+        assert client.get("/api/benchmark/latest").json()["running"] is None

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -13,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from src.attacks.taxonomy import AttackType, GRIDATTACKSIM_TAXONOMY
+from src.config import SETTINGS
 from src.evaluation.benchmark import (
     run_ab_live_comparison,
     run_ablation_benchmark,
@@ -21,7 +21,7 @@ from src.evaluation.benchmark import (
 from src.grid.topology_meta import LINE_BY_BREAKER, export_topology_dict
 from src.sim.engine import DigitalTwinEngine
 
-REPORT_PATH = Path(__file__).resolve().parents[2] / "benchmark_report.json"
+REPORT_PATH = SETTINGS.benchmark_report_path
 
 
 class SimControlReq(BaseModel):
@@ -79,6 +79,10 @@ class TwinRuntime:
         self.engine.step_once()
         self.clients: set[WebSocket] = set()
         self.latest_benchmark: dict[str, Any] | None = None
+        # Name of the long-running evaluation in progress ("sealed" / "ablation"), if any.
+        # Only one may run at a time: they share this process with the live twin, and two
+        # concurrent sealed runs previously took ~50 min each instead of ~8.
+        self.benchmark_running: str | None = None
         if REPORT_PATH.exists():
             try:
                 self.latest_benchmark = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
@@ -265,24 +269,50 @@ async def cyber_action(req: CyberActionReq) -> dict[str, Any]:
 @app.get("/api/benchmark/latest")
 def get_latest_benchmark() -> dict[str, Any]:
     rt = _rt()
-    if rt.latest_benchmark is None:
-        return {"available": False, "report": None}
-    return {"available": True, "report": rt.latest_benchmark}
+    return {
+        "available": rt.latest_benchmark is not None,
+        "report": rt.latest_benchmark,
+        "running": rt.benchmark_running,
+    }
+
+
+def _claim_benchmark_slot(rt: TwinRuntime, kind: str) -> None:
+    """Reserve the single evaluation slot or reject with 409.
+
+    Check-and-set happens on the event loop thread with no `await` in between,
+    so two requests cannot both claim the slot.
+    """
+    if rt.benchmark_running is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"A {rt.benchmark_running} benchmark is already running; "
+            "its results will appear when it finishes.",
+        )
+    rt.benchmark_running = kind
 
 
 @app.post("/api/benchmark/run")
 async def run_benchmark(req: BenchmarkRunReq | None = Body(default=None)) -> dict[str, Any]:
     rt = _rt()
     seed = req.seed if req is not None else 2026
-    report = await asyncio.to_thread(run_sealed_benchmark, seed, REPORT_PATH)
+    _claim_benchmark_slot(rt, "sealed")
+    try:
+        report = await asyncio.to_thread(run_sealed_benchmark, seed, REPORT_PATH)
+    finally:
+        rt.benchmark_running = None
     rt.latest_benchmark = report
     return {"available": True, "report": report}
 
 
 @app.post("/api/benchmark/ablation")
 async def run_ablation(req: BenchmarkRunReq | None = Body(default=None)) -> dict[str, Any]:
+    rt = _rt()
     seed = req.seed if req is not None else 2026
-    return await asyncio.to_thread(run_ablation_benchmark, seed)
+    _claim_benchmark_slot(rt, "ablation")
+    try:
+        return await asyncio.to_thread(run_ablation_benchmark, seed)
+    finally:
+        rt.benchmark_running = None
 
 
 @app.post("/api/ab/run")

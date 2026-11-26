@@ -304,11 +304,19 @@ export function App() {
       if (res.ok) {
         const data = await res.json();
         if (data.report) setBenchmark(data.report);
+        showToast("Full test suite finished", "ok");
+      } else if (res.status === 409) {
+        showToast("A test run is already in progress. Results will appear when it finishes.", "warn");
+      } else {
+        // Don't fail silently: a 504 here previously looked like nothing happened
+        showToast(`Test suite request failed (HTTP ${res.status}). Reload to load the latest report.`, "error");
       }
+    } catch {
+      showToast("Backend unreachable while running the test suite", "error");
     } finally {
       setBenchmarkRunning(false);
     }
-  }, []);
+  }, [showToast]);
 
   const alertCount = state?.alerts.length ?? 0;
   const cyberActive = state?.cyber.intrusion_active ?? false;
