@@ -32,5 +32,11 @@ class Settings:
     voltage_fault_low_pu: float = 0.90
     voltage_fault_high_pu: float = 1.09
 
+    # Trusted interface meter on the 110/10 kV transformer bank: a billing-grade (IEC class
+    # 0.2S) meter read over an authenticated channel outside IEC-104, so an attacker on the
+    # SCADA wire cannot alter it. 1-sigma = rel * |reading| + abs.
+    trusted_meter_rel_sigma: float = 0.001
+    trusted_meter_abs_sigma_mw: float = 0.005
+
 
 SETTINGS = Settings()

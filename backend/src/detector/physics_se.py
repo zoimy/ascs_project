@@ -95,6 +95,7 @@ class PhysicsResidualReport:
     feature_vector: list[float] = field(default_factory=list)
     bus_kcl_mw: dict[str, float] = field(default_factory=dict)
     line_max_z: dict[str, float] = field(default_factory=dict)
+    trusted_meter_z: float = 0.0
 
 
 class WlsStateEstimator:
@@ -219,7 +220,6 @@ class WlsStateEstimator:
                     self.net,
                     algorithm="wls",
                     init="flat",
-                    calculate_voltage_angles=True,
                 )
             )
         except Exception as exc:  # noqa: BLE001 - third-party solver, see comment above
@@ -239,7 +239,7 @@ class WlsStateEstimator:
         if bad_data:
             before_count = len(self.net.measurement)
             try:
-                pp_est.remove_bad_data(self.net, init="flat", calculate_voltage_angles=True)
+                pp_est.remove_bad_data(self.net, init="flat")
                 removed = max(0, before_count - len(self.net.measurement))
             except Exception as exc:  # noqa: BLE001 - third-party solver
                 logger.warning("WLS remove_bad_data failed: %s", exc)
@@ -329,6 +329,7 @@ class PhysicsResidualDetector:
         self._sbo_selected: dict[str, tuple[int, str, str]] = {}
         self._work_orders: list[WorkOrder] = []
         self._fault_trip_tick: dict[str, int] = {}
+        self._trusted_meter: tuple[float, float] | None = None
         self._build_rtu_schemas()
 
     def reset(self) -> None:
@@ -337,6 +338,39 @@ class PhysicsResidualDetector:
         self._sbo_selected.clear()
         self._work_orders.clear()
         self._fault_trip_tick.clear()
+        self._trusted_meter = None
+
+    def set_trusted_meter(self, p_mw: float, q_mvar: float) -> None:
+        """Feed this tick's transformer-bank reading from the authenticated billing meter.
+
+        This is the one measurement a model-aware attacker on the IEC-104 wire cannot
+        forge. Without it, an adversary who owns the substation and feeder RTUs can
+        report a fully self-consistent false state (stealthy FDI, `a = H c`).
+        Consumed by the next `evaluate_residuals` call.
+        """
+        self._trusted_meter = (float(p_mw), float(q_mvar))
+
+    def _trusted_meter_residual(self, obs: GridSnapshot) -> tuple[float, str | None]:
+        """z-score of SCADA-reported transformer totals vs the trusted meter (0 if absent)."""
+        reading, self._trusted_meter = self._trusted_meter, None
+        if reading is None:
+            return 0.0, None
+        tm_p, tm_q = reading
+
+        def sigma(value: float, scada_sigma: float) -> float:
+            meter = SETTINGS.trusted_meter_rel_sigma * abs(value) + SETTINGS.trusted_meter_abs_sigma_mw
+            return math.hypot(meter, scada_sigma)
+
+        z_p = abs(obs.trafo_total_p_mw - tm_p) / sigma(tm_p, SETTINGS.sigma_p_mw * 1.2)
+        z_q = abs(obs.trafo_total_q_mvar - tm_q) / sigma(tm_q, SETTINGS.sigma_q_mvar * 1.2)
+        z = max(z_p, z_q)
+        if z <= SETTINGS.z_threshold:
+            return z, None
+        return z, (
+            f"Trusted meter mismatch at transformer bank: SCADA reports "
+            f"{obs.trafo_total_p_mw:.2f} MW / {obs.trafo_total_q_mvar:.2f} MVAr, authenticated "
+            f"billing meter reads {tm_p:.2f} MW / {tm_q:.2f} MVAr (z={z:.1f})"
+        )
 
     def issue_work_order(self, order: WorkOrder) -> None:
         """Register a switching permit from the trusted (non-IEC-104) channel."""
@@ -522,6 +556,15 @@ class PhysicsResidualDetector:
                     f"KCL imbalance at {bmeta.bus_id}: dP={kcl_p:+.3f} MW (z={z_kp:.1f})"
                 )
 
+        # 2b. Trusted-meter anchor: the only check a fully model-aware attacker cannot satisfy
+        trusted_z, trusted_evidence = self._trusted_meter_residual(obs)
+        if trusted_z > 0.0:
+            z_squares.append(trusted_z ** 2)
+            max_z = max(max_z, trusted_z)
+        if trusted_evidence is not None:
+            suspect_assets.add("TRAFO_BANK")
+            evidence.insert(0, trusted_evidence)
+
         # 3. Per-RTU Temporal Replay & Frozen Frame Analysis
         replay_score = 0.0
         frozen_detected = False
@@ -610,6 +653,7 @@ class PhysicsResidualDetector:
             max_kcl_mw=max_kcl_mw,
             max_kcl_z=max_kcl_z,
             max_loss_residual_z=max_loss_z,
+            trusted_meter_z=round(trusted_z, 3),
             topology_mismatch_count=topo_mismatches,
             replay_score=replay_score,
             frozen_detected=frozen_detected,

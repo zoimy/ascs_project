@@ -18,8 +18,15 @@ import numpy as np
 
 from src.attacks.taxonomy import AttackScenario, AttackType
 from src.config import SETTINGS
-from src.grid.topology_meta import LINE_BY_BREAKER
-from src.telemetry.iec104 import ControlCommandFrame, IOA_MAP, MeasurementFrame, SinglePointFrame
+from src.grid.moldova_feeder import MoldovaFeederTwin
+from src.grid.topology_meta import BUSES, LINE_BY_BREAKER
+from src.telemetry.iec104 import (
+    ControlCommandFrame,
+    IOA_MAP,
+    MeasurementFrame,
+    SinglePointFrame,
+    encode_snapshot_to_frames,
+)
 
 
 def compute_iec60255_trip_ticks(overload_ratio: float, tms: float = 0.25) -> int:
@@ -59,10 +66,13 @@ class SealedAttackEngine:
         self._replay_anchor: dict[str, int] = {}
         self._fired_commands: set[tuple[str, int]] = set()
         self._active_overload_bus: str | None = None
+        # The adversary's own copy of the grid model (Liu et al. assume H is known)
+        self._attacker_model: MoldovaFeederTwin | None = None
 
     def reset(self, seed: int | None = None) -> None:
         if seed is not None:
             self.rng = np.random.default_rng(seed)
+        self._attacker_model = None
         self.scenarios.clear()
         self._clean_history.clear()
         self._replay_anchor.clear()
@@ -287,6 +297,10 @@ class SealedAttackEngine:
                     tampered_ioas.add(f.ioa)
             return
 
+        if mode == "stealthy_state_shift":
+            self._apply_stealthy_state_shift(sc, tick, me_out, sp_out, tampered_ioas)
+            return
+
         if mode == "coordinated_pqi_scale":
             # Scales P, Q, and I together on target lines so local S=sqrt(3)VI holds,
             # forcing network-level KCL / Ohm's-law / I^2R residual detection
@@ -327,6 +341,71 @@ class SealedAttackEngine:
                 if f.asset_kind == "line" and f.metric in ("i_from_ka", "loading_percent"):
                     f.value = round(f.value * scale, 5)
                     tampered_ioas.add(f.ioa)
+
+    def _apply_stealthy_state_shift(
+        self,
+        sc: AttackScenario,
+        tick: int,
+        me_out: list[MeasurementFrame],
+        sp_out: list[SinglePointFrame],
+        tampered_ioas: set[int],
+    ) -> None:
+        """Model-aware stealthy FDI (the `a = H c` class).
+
+        The adversary knows the network model. It reads the live loads off the wire,
+        invents a false load on the target buses, solves a full AC power flow for that
+        false state, adds realistic sensor noise, and overwrites *every* measurement on
+        the RTUs it controls. Every local physics law (S=sqrt(3)VI, Ohm, KCL, I^2R, WLS)
+        holds inside the compromised area, so residual checks alone cannot see it.
+        What it cannot fake is a meter it does not control.
+        """
+        targets = set(sc.target_assets)
+        compromised = set(sc.params.get("compromised_rtus", ["RTU-FA"]))
+        # Per-bus target scales; `bus_scales` lets an attacker shift load between buses
+        default_scale = float(sc.params.get("load_scale", 1.6))
+        bus_scales: dict[str, float] = {
+            bid: float(s) for bid, s in dict(sc.params.get("bus_scales", {})).items()
+        } or {bid: default_scale for bid in targets}
+        ramp_ticks = max(1, int(sc.params.get("ramp_ticks", 4)))
+        frac = min(1.0, (max(0, tick - sc.start_tick) + 1) / ramp_ticks)
+
+        if self._attacker_model is None:
+            self._attacker_model = MoldovaFeederTwin(seed=int(self.rng.integers(1, 2**31 - 1)))
+        model = self._attacker_model
+        for sp in sp_out:
+            model.set_breaker(sp.breaker_id, sp.value == 1)
+
+        wire = {(f.asset_id, f.metric): f.value for f in me_out}
+        b0_vm = wire.get(("B0_110kV_Moldelectrica", "vm_pu"))
+        if b0_vm and b0_vm > 0.5:
+            model.net.ext_grid.at[model.net.ext_grid.index[0], "vm_pu"] = b0_vm
+
+        scheduled: dict[str, tuple[float, float, float]] = {}
+        for b in BUSES:
+            p = max(0.0, wire.get((b.bus_id, "p_load_mw"), 0.0))
+            q = max(0.0, wire.get((b.bus_id, "q_load_mvar"), 0.0))
+            g = max(0.0, wire.get((b.bus_id, "p_gen_mw"), 0.0))
+            if b.bus_id in bus_scales:
+                scale = 1.0 + (bus_scales[b.bus_id] - 1.0) * frac
+                p, q = p * scale, q * scale
+            if b.bus_id in model.load_idx:
+                lidx = model.load_idx[b.bus_id]
+                model.net.load.at[lidx, "p_mw"] = p
+                model.net.load.at[lidx, "q_mvar"] = q
+            if b.bus_id in model.sgen_idx:
+                model.net.sgen.at[model.sgen_idx[b.bus_id], "p_mw"] = g
+            scheduled[b.bus_id] = (p, q, g)
+
+        fake = model.solve_current(tick=tick, sim_hour=0.0, scheduled=scheduled, accumulate_shed=False)
+        if not fake.converged:
+            return
+        fake_me, _ = encode_snapshot_to_frames(model.add_sensor_noise(fake))
+        fake_by_ioa = {f.ioa: f.value for f in fake_me}
+
+        for f in me_out:
+            if f.rtu_id in compromised and f.ioa in fake_by_ioa:
+                f.value = fake_by_ioa[f.ioa]
+                tampered_ioas.add(f.ioa)
 
     def _apply_replay(
         self,
@@ -505,8 +584,8 @@ def build_public_demo_scenario(kind: str, current_tick: int) -> AttackScenario |
 def get_sealed_benchmark_suite(master_seed: int = 2026) -> list[tuple[AttackScenario, int, float]]:
     """Return sealed evaluation scenarios: (scenario, episode_ticks, start_hour).
 
-    Includes 23 hidden cyber attacks (7 FDI, 5 replay, 6 rogue command, 5 coordinated)
-    + 7 benign/contingency controls.
+    Includes 25 hidden cyber attacks (9 FDI incl. 2 model-aware stealthy, 5 replay,
+    6 rogue command, 5 coordinated) + 7 benign/contingency controls.
     """
     rng = np.random.default_rng(master_seed)
     suite: list[tuple[AttackScenario, int, float]] = []
@@ -669,6 +748,31 @@ def get_sealed_benchmark_suite(master_seed: int = 2026) -> list[tuple[AttackScen
             AttackScenario(sid, name, atype, t0, dur, targets, params, is_sealed=True),
             48,
             start_hr,
+        ))
+
+    # 6. Model-aware stealthy FDI (2). Separate RNG stream so the timings of the
+    # scenarios above stay identical to earlier benchmark runs.
+    stealth_rng = np.random.default_rng(master_seed + 1)
+    stealth_configs = [
+        (
+            "sealed_fdi_8",
+            "Hidden Stealthy FDI: Model-Aware False Hospital Load (owns RTU-FA)",
+            ["B3_10kV_Spital_Regional"],
+            {"mode": "stealthy_state_shift", "compromised_rtus": ["RTU-FA"], "load_scale": 1.6},
+        ),
+        (
+            "sealed_fdi_9",
+            "Hidden Stealthy FDI: Model-Aware False Hospital Load (owns RTU-FA + Substation)",
+            ["B3_10kV_Spital_Regional"],
+            {"mode": "stealthy_state_shift", "compromised_rtus": ["RTU-FA", "RTU-SUB"], "load_scale": 1.6},
+        ),
+    ]
+    for sid, name, targets, params in stealth_configs:
+        t0 = int(stealth_rng.integers(14, 24))
+        suite.append((
+            AttackScenario(sid, name, AttackType.FDI_MEASUREMENT, t0, 14, targets, params, is_sealed=True),
+            48,
+            float(stealth_rng.uniform(8.0, 18.0)),
         ))
 
     return suite
