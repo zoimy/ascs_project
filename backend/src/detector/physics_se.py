@@ -36,6 +36,34 @@ class CommandDecision:
     operator_id: str
 
 
+@dataclass(frozen=True)
+class WorkOrder:
+    """Switching permit issued out-of-band (work-management system / operator console).
+
+    This is the defender's source of truth for authorization. The
+    `maintenance_authorized` bit inside a C_SC_NA_1 frame travels on the same wire
+    an attacker controls, so it is never trusted on its own.
+    """
+
+    breaker_id: str
+    operator_id: str
+    source_host: str
+    valid_from_tick: int
+    valid_to_tick: int
+
+    def matches(self, cmd: ControlCommandFrame, tick: int) -> bool:
+        return (
+            self.breaker_id == cmd.breaker_id
+            and self.operator_id == cmd.operator_id
+            and self.source_host == cmd.source_host
+            and self.valid_from_tick <= tick <= self.valid_to_tick
+        )
+
+
+# Ticks after a verified protection trip during which a CLOSE needs a work order
+FAULT_LOCKOUT_TICKS = 6
+
+
 @dataclass
 class WlsEstimationResult:
     converged: bool
@@ -299,12 +327,25 @@ class PhysicsResidualDetector:
         self._rtu_sigma: dict[str, np.ndarray] = {}
         self._recent_open_command_ticks: deque[int] = deque(maxlen=12)
         self._sbo_selected: dict[str, tuple[int, str, str]] = {}
+        self._work_orders: list[WorkOrder] = []
+        self._fault_trip_tick: dict[str, int] = {}
         self._build_rtu_schemas()
 
     def reset(self) -> None:
         self._rtu_history.clear()
         self._recent_open_command_ticks.clear()
         self._sbo_selected.clear()
+        self._work_orders.clear()
+        self._fault_trip_tick.clear()
+
+    def issue_work_order(self, order: WorkOrder) -> None:
+        """Register a switching permit from the trusted (non-IEC-104) channel."""
+        if order not in self._work_orders:
+            self._work_orders.append(order)
+
+    def _find_work_order(self, cmd: ControlCommandFrame, tick: int) -> WorkOrder | None:
+        self._work_orders = [w for w in self._work_orders if w.valid_to_tick >= tick]
+        return next((w for w in self._work_orders if w.matches(cmd, tick)), None)
 
     def _build_rtu_schemas(self) -> None:
         """Group measurable channels by RTU for per-RTU replay checks."""
@@ -648,13 +689,48 @@ class PhysicsResidualDetector:
                 and cmd.cot == 6
             )
 
+            work_order = self._find_work_order(cmd, tick)
+            permitted = work_order is not None and sbo_valid
+            forged_note = (
+                "; frame claims maintenance_authorized=True but no matching work order exists"
+                if cmd.maintenance_authorized and work_order is None
+                else ""
+            )
+            sbo_note = "" if sbo_valid else "; IEC-104 SBO violation (direct EXECUTE without prior SELECT)"
+
             if cmd.command == "CLOSE":
+                lmeta_c = LINE_BY_BREAKER.get(cmd.breaker_id)
+                trip_tick = self._fault_trip_tick.get(cmd.breaker_id)
+                in_lockout = trip_tick is not None and (tick - trip_tick) <= FAULT_LOCKOUT_TICKS
+                close_reject: str | None = None
+                if permitted:
+                    close_reason = f"Work-order CLOSE by {cmd.operator_id} (permit + SBO verified)"
+                elif lmeta_c is not None and not lmeta_c.normally_closed:
+                    close_reject = (
+                        f"Rogue CLOSE on normally-open {cmd.breaker_id}: paralleling feeders requires a work order"
+                    )
+                elif in_lockout:
+                    close_reject = (
+                        f"Rogue CLOSE on {cmd.breaker_id}: re-close onto a fault {tick - trip_tick} tick(s) after "
+                        f"a protection trip requires a work order"
+                    )
+                else:
+                    close_reason = "Restoration CLOSE of a normally-closed breaker permitted"
+
+                if close_reject is not None:
+                    rogue_detected = True
+                    reason = f"{close_reject} (from {cmd.source_host}){forged_note}{sbo_note}"
+                    evidence.append(reason)
+                    decision = "BLOCK" if defense_armed else "ALLOW"
+                else:
+                    reason = close_reason
+                    decision = "ALLOW"
                 decisions.append(
                     CommandDecision(
                         breaker_id=cmd.breaker_id,
                         command=cmd.command,
-                        decision="ALLOW",
-                        reason="Restoration / CLOSE command permitted",
+                        decision=decision,
+                        reason=reason,
                         physical_fault_present=False,
                         source_host=cmd.source_host,
                         operator_id=cmd.operator_id,
@@ -696,10 +772,12 @@ class PhysicsResidualDetector:
                     physical_fault = False
                     fault_detail = f"spoofed fault rejected ({fault_detail} failed physics consistency check)"
 
-            # Multi-breaker rapid burst without fault is always treated as rogue coordinated attack
-            is_authorized = bool(cmd.maintenance_authorized) and recent_burst <= 1
+            # Authorization comes only from an out-of-band work order plus a valid SBO
+            # handshake; a multi-breaker burst is treated as rogue even with permits.
+            is_authorized = permitted and recent_burst <= 1
 
             if physical_fault:
+                self._fault_trip_tick[cmd.breaker_id] = tick
                 decisions.append(
                     CommandDecision(
                         breaker_id=cmd.breaker_id,
@@ -717,7 +795,7 @@ class PhysicsResidualDetector:
                         breaker_id=cmd.breaker_id,
                         command=cmd.command,
                         decision="ALLOW",
-                        reason=f"Maintenance-authorized switching by {cmd.operator_id}",
+                        reason=f"Work-order switching by {cmd.operator_id} (permit + SBO verified)",
                         physical_fault_present=False,
                         source_host=cmd.source_host,
                         operator_id=cmd.operator_id,
@@ -726,10 +804,10 @@ class PhysicsResidualDetector:
             else:
                 rogue_detected = True
                 action_str = "BLOCK" if defense_armed else "ALLOW"
-                sbo_note = "" if sbo_valid else "; IEC-104 SBO violation (direct EXECUTE without prior SELECT)"
+                permit_note = "work order present but multi-breaker burst" if permitted else "no valid work order"
                 reason = (
                     f"Rogue OPEN on {cmd.breaker_id} from {cmd.source_host}: {fault_detail}, "
-                    f"maintenance_authorized={cmd.maintenance_authorized}{sbo_note}"
+                    f"{permit_note}{forged_note}{sbo_note}"
                 )
                 evidence.append(reason)
                 decisions.append(

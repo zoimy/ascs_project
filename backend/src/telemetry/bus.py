@@ -89,9 +89,13 @@ class TelemetryBus:
         if self._client is not None:
             self._client.subscribe(topic_pattern)
 
-    def publish(self, subtopic: str, payload: dict[str, Any]) -> None:
+    def publish(self, subtopic: str, payload: dict[str, Any], ui_tag: str | None = None) -> None:
+        """Publish a frame. `ui_tag` is a ground-truth label (e.g. FDI_TAMPERED) shown only
+        in the dashboard's local frame buffer; it never goes on the wire or to subscribers,
+        so no detector (ours or an external one on the broker) can read the answer key."""
         topic = f"{self.topic_prefix}/{subtopic}".replace("//", "/")
-        envelope = {"topic": topic, "payload": payload}
+        ui_payload = {**payload, "wire_tag": ui_tag} if ui_tag else payload
+        envelope = {"topic": topic, "payload": ui_payload}
         self._recent_frames.append(envelope)
         self.published_count += 1
 
