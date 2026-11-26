@@ -110,6 +110,8 @@ export interface DetectionState {
   wls_converged?: boolean;
   wls_bad_data_detected?: boolean;
   wls_chi2?: number;
+  /** z-score of SCADA transformer totals vs the authenticated billing meter */
+  trusted_meter_z?: number;
   estimated_buses?: Record<string, { vm_pu: number; p_mw?: number; q_mvar?: number }>;
   detection_latency_ms?: number;
   rtu_latency_ms?: Record<string, number>;

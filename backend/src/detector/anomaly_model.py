@@ -40,6 +40,7 @@ class DetectionResult:
     command_decisions: list[CommandDecision] = field(default_factory=list)
     bus_kcl_mw: dict[str, float] = field(default_factory=dict)
     line_max_z: dict[str, float] = field(default_factory=dict)
+    trusted_meter_z: float = 0.0
 
 
 class HybridPhysicsAnomalyDetector:
@@ -255,4 +256,5 @@ class HybridPhysicsAnomalyDetector:
             command_decisions=cmd_decisions,
             bus_kcl_mw=rep.bus_kcl_mw,
             line_max_z=rep.line_max_z,
+            trusted_meter_z=rep.trusted_meter_z,
         )

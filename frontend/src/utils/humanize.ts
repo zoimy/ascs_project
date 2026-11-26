@@ -116,6 +116,13 @@ export function humanizeEvidence(raw: string): string {
     return `${area} sensors are repeating identical values from ${lag} steps ago (screen appears frozen).`;
   }
 
+  const meterMatch = raw.match(/SCADA reports ([\d.-]+) MW.*billing meter reads ([\d.-]+) MW/i);
+  if (/Trusted meter mismatch/i.test(raw)) {
+    return meterMatch
+      ? `SCADA claims the substation supplies ${meterMatch[1]} MW, but the tamper-proof billing meter measures ${meterMatch[2]} MW. The grid picture on screen is being faked.`
+      : "SCADA totals disagree with the tamper-proof billing meter. The grid picture on screen is being faked.";
+  }
+
   if (/WLS AC state estimation/i.test(raw) || /chi2/i.test(raw)) {
     return "Whole-grid physics check confirmed incoming sensor numbers break electrical laws.";
   }

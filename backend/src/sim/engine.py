@@ -59,6 +59,9 @@ class DigitalTwinEngine:
         self.detector_mode: str = "hybrid"
         self.z_threshold_override: float | None = None
         self.ml_threshold_override: float | None = None
+        # Authenticated billing meter on the transformer bank (off the IEC-104 wire)
+        self.trusted_meter_enabled: bool = True
+        self._meter_rng = np.random.default_rng(seed + 404)
         self.running: bool = True
         self.tick_interval_sec: float = SETTINGS.live_tick_interval_sec
 
@@ -129,6 +132,7 @@ class DigitalTwinEngine:
             self.tick = 0
             self.sim_hour = self.start_hour
             self._net_rng = np.random.default_rng(self.seed + 303)
+            self._meter_rng = np.random.default_rng(self.seed + 404)
             self._env = simpy.Environment()
             self._sim_proc = self._env.process(self._clock_process())
             self._rtu_proc = self._env.process(self._rtu_network_process())
@@ -295,6 +299,8 @@ class DigitalTwinEngine:
             rx_sp = list(self._rx_sp_frames)
             rx_cmds = list(self._rx_cmd_frames)
             obs_snapshot = decode_frames_to_snapshot(noisy, rx_me, rx_sp)
+            if self.trusted_meter_enabled:
+                self.detector.physics.set_trusted_meter(*self._read_trusted_meter(truth))
             detection: DetectionResult = self.detector.detect(
                 obs=obs_snapshot,
                 commands=rx_cmds,
@@ -440,6 +446,19 @@ class DigitalTwinEngine:
             self.last_state = state
             return state
 
+    def _read_trusted_meter(self, truth: GridSnapshot) -> tuple[float, float]:
+        """Billing-meter reading of the transformer bank: physical truth + class-0.2S noise.
+
+        Read from the meter's own authenticated channel, never from IEC-104 frames, so
+        wire attacks (including a compromised RTU-SUB) cannot change it.
+        """
+
+        def read(value: float) -> float:
+            sigma = SETTINGS.trusted_meter_rel_sigma * abs(value) + SETTINGS.trusted_meter_abs_sigma_mw
+            return value + float(self._meter_rng.normal(0.0, sigma))
+
+        return read(truth.trafo_total_p_mw), read(truth.trafo_total_q_mvar)
+
     def _publish_frames(self, wire: Any, commands: list[ControlCommandFrame]) -> None:
         for sp in wire.sp_frames:
             tag = "REPLAYED" if sp.ioa in wire.replayed_ioas else None
@@ -559,6 +578,7 @@ class DigitalTwinEngine:
                 "wls_converged": detection.wls_converged,
                 "wls_bad_data_detected": detection.wls_bad_data_detected,
                 "wls_chi2": detection.wls_chi2,
+                "trusted_meter_z": detection.trusted_meter_z,
                 "estimated_buses": detection.estimated_buses,
                 "detection_latency_ms": self.last_detection_latency_ms,
                 "rtu_latency_ms": dict(self.rtu_latency_ms),
