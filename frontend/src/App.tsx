@@ -3,15 +3,12 @@ import {
   AlertTriangle,
   Award,
   CheckCircle2,
-  HelpCircle,
+  ChevronRight,
   LayoutGrid,
   Network,
+  Play,
   Radio,
-  RotateCcw,
   ShieldAlert,
-  ShieldCheck,
-  ShieldOff,
-  Wrench,
   X,
 } from "lucide-react";
 import { AlertsLogView } from "./components/AlertsLogView";
@@ -24,25 +21,26 @@ import { Iec104Inspector } from "./components/Iec104Inspector";
 import { SingleLineDiagram } from "./components/SingleLineDiagram";
 import { TelemetryCharts } from "./components/TelemetryCharts";
 import type { BenchmarkReport, TopologyData, TwinState } from "./types";
+import { ATTACK_META, humanizeEvidence } from "./utils/humanize";
 
 type TabId = "scada" | "cyber" | "benchmark" | "forensics";
 
 const TAB_TITLES: Record<TabId, { title: string; subtitle: string }> = {
   scada: {
-    title: "OT/SCADA Grid Defense",
-    subtitle: "Monitor feeder physics, intercept spoofed telemetry, and block false breaker commands.",
+    title: "Live Power Grid",
+    subtitle: "Watch city electricity flow in real time and test how our defense stops cyber attacks.",
   },
   cyber: {
-    title: "IT → OT Kill Chain",
-    subtitle: "Purdue-model lateral movement simulation with MITRE ICS telemetry and SOC containment.",
+    title: "Hacker Path",
+    subtitle: "See how an attacker moves from an office computer toward the power substation.",
   },
   benchmark: {
-    title: "Sealed Judging Benchmark",
-    subtitle: "Paired A/B evaluation across hidden attacks vs clean-trained physics + ML defense.",
+    title: "Before vs After Proof",
+    subtitle: "Compare the same cyber attacks with protection turned OFF vs turned ON.",
   },
   forensics: {
-    title: "IEC-104 & Forensics",
-    subtitle: "Live JSON ASDU stream inspector and physics residual evidence log.",
+    title: "Activity Log",
+    subtitle: "Live security alerts and raw sensor messages from the power grid.",
   },
 };
 
@@ -55,13 +53,7 @@ export function App() {
       return "light";
     }
   });
-  const [showGuide, setShowGuide] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("scada-show-guide") !== "false";
-    } catch {
-      return true;
-    }
-  });
+  const [pitchStep, setPitchStep] = useState<number | null>(null);
   const [dismissedStaleBanner, setDismissedStaleBanner] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "warn" | "error" } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -81,15 +73,6 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
     }, 3200);
-  }, []);
-
-  const toggleGuide = useCallback((next: boolean) => {
-    setShowGuide(next);
-    try {
-      localStorage.setItem("scada-show-guide", next ? "true" : "false");
-    } catch {
-      // ignore storage errors
-    }
   }, []);
 
   useEffect(() => {
@@ -167,9 +150,10 @@ export function App() {
         | "step"
         | "reset"
         | "set_defense"
+        | "set_flisr"
         | "set_speed"
         | "restore_breakers",
-      extra?: { defense_armed?: boolean; speed_hz?: number }
+      extra?: { defense_armed?: boolean; flisr_enabled?: boolean; speed_hz?: number }
     ) => {
       try {
         const res = await fetch("/api/sim/control", {
@@ -181,29 +165,34 @@ export function App() {
           showToast(
             res.status === 422
               ? "Action rejected (422) — restart backend with --reload"
-              : `Control failed (${res.status})`,
+              : `Action failed (${res.status})`,
             "error"
           );
           return;
         }
         setState(await res.json());
         if (action === "set_speed" && extra?.speed_hz !== undefined) {
-          showToast(`Simulation speed set to ${extra.speed_hz}×`);
+          showToast(`Speed set to ${extra.speed_hz}×`);
         } else if (action === "pause") {
           showToast("Simulation paused", "warn");
         } else if (action === "play") {
           showToast("Simulation resumed");
         } else if (action === "step") {
-          showToast("Advanced simulation by 1 tick");
+          showToast("Advanced 1 step");
         } else if (action === "reset") {
-          showToast("Simulation reset to tick #1");
+          showToast("Simulation restarted");
         } else if (action === "set_defense") {
           showToast(
-            extra?.defense_armed ? "Defense Armed — Physics Guard active" : "Defense Bypassed — test mode",
+            extra?.defense_armed ? "Protection turned ON" : "Protection turned OFF (test mode)",
             extra?.defense_armed ? "ok" : "warn"
           );
+        } else if (action === "set_flisr") {
+          showToast(
+            extra?.flisr_enabled ? "Auto-Backup enabled" : "Auto-Backup disabled",
+            extra?.flisr_enabled ? "ok" : "warn"
+          );
         } else if (action === "restore_breakers") {
-          showToast("All feeder breakers restored");
+          showToast("Power restored to all lines");
         }
       } catch {
         showToast("Backend unreachable on port 8000", "error");
@@ -227,12 +216,14 @@ export function App() {
           }),
         });
         if (!res.ok) {
-          showToast(`Breaker command failed (${res.status})`, "error");
+          showToast(`Switch command failed (${res.status})`, "error");
           return;
         }
         setState(await res.json());
         showToast(
-          `${maintenanceAuthorized ? "Authorized" : "Rogue"} ${command} sent to ${breakerId}`,
+          maintenanceAuthorized
+            ? `${command === "CLOSE" ? "Restored" : "Switched off"} line ${breakerId.replace("CB_", "")}`
+            : `Tested hacker cut on ${breakerId.replace("CB_", "")}`,
           maintenanceAuthorized ? "ok" : "warn"
         );
       } catch {
@@ -251,15 +242,15 @@ export function App() {
           body: JSON.stringify({ kind }),
         });
         if (!res.ok) {
-          showToast(`Scenario trigger failed (${res.status})`, "error");
+          showToast(`Attack trigger failed (${res.status})`, "error");
           return;
         }
         const data = await res.json();
         if (data.state) setState(data.state);
         if (kind === "CLEAR") {
-          showToast("Active scenarios cleared");
+          showToast("Test attack stopped");
         } else {
-          showToast(`Injected ${kind.replace(/_/g, " ")}`, "warn");
+          showToast("Test attack started", "warn");
         }
       } catch {
         showToast("Backend unreachable on port 8000", "error");
@@ -286,14 +277,15 @@ export function App() {
           }),
         });
         if (!res.ok) {
-          showToast(`Kill-chain action failed (${res.status})`, "error");
+          showToast(`Action failed (${res.status})`, "error");
           return;
         }
         setState(await res.json());
-        if (action === "start_intrusion") showToast(`Kill chain intrusion started (${opts?.profile ?? "industroyer_apt"})`, "warn");
-        else if (action === "isolate_node") showToast(`Isolated node ${nodeId}`);
-        else if (action === "set_soar") showToast(`SOAR auto-isolation ${opts?.soarAutoIsolate ? "enabled" : "disabled"}`);
-        else if (action === "reset") showToast("Kill chain reset");
+        if (action === "start_intrusion") showToast("Hack simulation started", "warn");
+        else if (action === "isolate_node") showToast(`Disconnected ${nodeId}`);
+        else if (action === "set_soar")
+          showToast(`Auto-isolation ${opts?.soarAutoIsolate ? "ON" : "OFF"}`);
+        else if (action === "reset") showToast("Hacker path reset");
       } catch {
         showToast("Backend unreachable on port 8000", "error");
       }
@@ -320,7 +312,6 @@ export function App() {
 
   const alertCount = state?.alerts.length ?? 0;
   const cyberActive = state?.cyber.intrusion_active ?? false;
-  const armed = state?.defense_armed ?? true;
   const kpis = state?.kpis;
   const det = state?.detection;
   const blockedNow = det?.command_decisions.filter((d) => d.decision === "BLOCK") ?? [];
@@ -328,45 +319,74 @@ export function App() {
   const isStaleBackend = state !== null && state.speed_hz === undefined;
 
   const navItems: { id: TabId; label: string; icon: typeof LayoutGrid; badge?: number; pulse?: boolean }[] = [
-    { id: "scada", label: "Grid Operations", icon: LayoutGrid },
-    { id: "cyber", label: "IT → OT Kill Chain", icon: Network, pulse: cyberActive },
-    { id: "benchmark", label: "Judging Benchmark", icon: Award },
-    { id: "forensics", label: "IEC-104 Forensics", icon: Radio, badge: alertCount },
+    { id: "scada", label: "Live Power Grid", icon: LayoutGrid },
+    { id: "cyber", label: "Hacker Path", icon: Network, pulse: cyberActive },
+    { id: "benchmark", label: "Before vs After", icon: Award },
+    { id: "forensics", label: "Activity Log", icon: Radio, badge: alertCount },
   ];
 
-  const runDemoStep1 = async () => {
-    await handleControl("set_defense", { defense_armed: true });
-    await handleTriggerAttack("COORDINATED_BLIND_TRIP");
-  };
+  const PITCH_ACTS = [
+    {
+      title: "1. Normal City Power",
+      caption:
+        "Electricity flows from the main grid to the Hospital, City, and Solar Park. Everything is healthy.",
+    },
+    {
+      title: "2. Cyber Attack — Blocked!",
+      caption:
+        "A hacker freezes the operator screen and tries to cut Hospital power. GridShield catches the fake data and blocks the switch.",
+    },
+    {
+      title: "3. Same Attack — Protection OFF",
+      caption:
+        "Now protection is turned OFF. Watch the Hospital lose power (red) while Auto-Backup tries to reroute electricity.",
+    },
+    {
+      title: "4. Power Restored — Compare Results",
+      caption:
+        "All power is restored. Open Before vs After to see a side-by-side replay of power saved.",
+    },
+  ];
 
-  const runDemoStep2 = async () => {
-    await handleControl("set_defense", { defense_armed: false });
-    await handleTriggerAttack("ROGUE_BREAKER_CMD");
-  };
-
-  const runDemoStep3 = async () => {
-    await handleControl("set_defense", { defense_armed: true });
-    await handleTriggerAttack("CLEAR");
-    await handleControl("restore_breakers");
+  const runPitchAct = async (stepIdx: number) => {
+    setTab("scada");
+    setPitchStep(stepIdx);
+    if (stepIdx === 0) {
+      await handleControl("set_defense", { defense_armed: true });
+      await handleControl("set_flisr", { flisr_enabled: true });
+      await handleTriggerAttack("CLEAR");
+      await handleControl("restore_breakers");
+    } else if (stepIdx === 1) {
+      await handleControl("set_defense", { defense_armed: true });
+      await handleTriggerAttack("COORDINATED_BLIND_TRIP");
+    } else if (stepIdx === 2) {
+      await handleControl("set_defense", { defense_armed: false });
+      await handleControl("set_flisr", { flisr_enabled: true });
+      await handleTriggerAttack("ROGUE_BREAKER_CMD");
+    } else if (stepIdx === 3) {
+      await handleControl("set_defense", { defense_armed: true });
+      await handleTriggerAttack("CLEAR");
+      await handleControl("restore_breakers");
+    }
   };
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[var(--bg-canvas)] text-[var(--ink-1)]">
-      {/* Donezo-Style Labeled Navigation Sidebar */}
+      {/* Clean Navigation Sidebar */}
       <aside className="lg:w-56 shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3.5 py-3 lg:py-5 flex lg:flex-col justify-between gap-4 z-30">
         <div className="flex lg:flex-col items-center lg:items-stretch gap-4 w-full">
           {/* Brand */}
           <div className="flex items-center gap-2.5 px-1 shrink-0">
             <div
-              className="h-9 w-9 rounded-full bg-emerald-800 dark:bg-[#16181e] border border-emerald-900/30 dark:border-[#272a34] flex items-center justify-center shrink-0 shadow-xs"
-              title="Catch the False Breaker"
+              className="h-8 w-8 rounded-lg bg-[var(--ink-1)] text-[var(--bg-card)] flex items-center justify-center shrink-0"
+              title="GridShield"
             >
               <div className="grid grid-cols-3 gap-0.5">
                 {Array.from({ length: 9 }).map((_, idx) => (
                   <span
                     key={idx}
-                    className={`h-1.5 w-1.5 rounded-[1px] ${
-                      idx % 2 === 0 ? "bg-white" : "bg-emerald-300/80"
+                    className={`h-1 w-1 rounded-[1px] ${
+                      idx % 2 === 0 ? "bg-[var(--bg-card)]" : "bg-emerald-500"
                     }`}
                   />
                 ))}
@@ -374,10 +394,10 @@ export function App() {
             </div>
             <div className="hidden sm:block min-w-0">
               <div className="text-sm font-bold tracking-tight text-[var(--ink-1)] leading-tight truncate">
-                FalseBreaker
+                GridShield
               </div>
-              <div className="text-[10px] font-mono text-[var(--ink-3)] truncate">
-                OT/SCADA Twin
+              <div className="text-[10px] text-[var(--ink-3)] truncate">
+                Smart Grid Defense
               </div>
             </div>
           </div>
@@ -386,7 +406,7 @@ export function App() {
             Menu
           </div>
 
-          <nav className="flex lg:flex-col items-center lg:items-stretch gap-1.5 overflow-x-auto">
+          <nav className="flex lg:flex-col items-center lg:items-stretch gap-1 overflow-x-auto">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -395,18 +415,18 @@ export function App() {
                   key={item.id}
                   onClick={() => setTab(item.id)}
                   title={item.label}
-                  className={`relative px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium transition cursor-pointer shrink-0 ${
+                  className={`relative px-3 py-2 rounded-lg flex items-center gap-2.5 text-xs transition cursor-pointer shrink-0 ${
                     active
-                      ? "bg-emerald-800/10 dark:bg-[#1a1d24] border border-emerald-800/25 dark:border-[#323642] text-emerald-900 dark:text-zinc-100 font-semibold"
-                      : "text-[var(--ink-2)] hover:text-[var(--ink-1)] hover:bg-black/[0.04] dark:hover:bg-white/[0.04] border border-transparent"
+                      ? "bg-zinc-900/[0.06] dark:bg-white/[0.07] text-[var(--ink-1)] font-semibold"
+                      : "text-[var(--ink-2)] hover:text-[var(--ink-1)] hover:bg-black/[0.03] dark:hover:bg-white/[0.04] font-medium"
                   }`}
                 >
                   {active && (
-                    <span className="hidden lg:block absolute -left-3.5 top-2 bottom-2 w-1 rounded-r bg-emerald-700 dark:bg-emerald-500" />
+                    <span className="hidden lg:block absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-emerald-600 dark:bg-emerald-500" />
                   )}
                   <Icon
                     className={`h-4 w-4 shrink-0 ${
-                      active ? "text-emerald-700 dark:text-emerald-400" : "text-[var(--ink-3)]"
+                      active ? "text-[var(--ink-1)]" : "text-[var(--ink-3)]"
                     }`}
                   />
                   <span className="truncate">{item.label}</span>
@@ -414,7 +434,7 @@ export function App() {
                     <span className="ml-auto h-2 w-2 rounded-full bg-red-500 shrink-0" />
                   )}
                   {item.badge !== undefined && item.badge > 0 && (
-                    <span className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-emerald-800 dark:bg-red-500 text-white text-[10px] font-mono font-bold flex items-center justify-center shrink-0">
+                    <span className="ml-auto min-w-[20px] h-5 px-1.5 rounded-md bg-[var(--bg-pill)] border border-[var(--border-subtle)] text-[var(--ink-1)] text-[10px] font-mono font-semibold flex items-center justify-center shrink-0">
                       {item.badge > 99 ? "99+" : item.badge}
                     </span>
                   )}
@@ -424,38 +444,8 @@ export function App() {
           </nav>
         </div>
 
-        <div className="hidden lg:flex flex-col gap-1.5 pt-3 border-t border-[var(--border-subtle)]">
-          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-3)]">
-            Controls
-          </div>
-          <button
-            onClick={() => handleControl("set_defense", { defense_armed: !armed })}
-            className={`px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-medium border cursor-pointer transition ${
-              armed
-                ? "border-emerald-700/25 bg-emerald-700/10 text-emerald-800 dark:text-emerald-400"
-                : "border-red-600/35 bg-red-600/10 text-red-700 dark:text-red-400"
-            }`}
-          >
-            {armed ? <ShieldCheck className="h-4 w-4 shrink-0" /> : <ShieldAlert className="h-4 w-4 shrink-0" />}
-            <span className="truncate">{armed ? "Defense Armed" : "Defense Bypassed"}</span>
-          </button>
-          <button
-            onClick={() => handleControl("restore_breakers")}
-            className="px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-2)] hover:text-[var(--ink-1)] cursor-pointer transition"
-          >
-            <Wrench className="h-4 w-4 shrink-0 text-[var(--ink-3)]" />
-            <span className="truncate">Restore Breakers</span>
-          </button>
-          <button
-            onClick={() => {
-              setTab("scada");
-              toggleGuide(true);
-            }}
-            className="px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-medium border border-transparent text-[var(--ink-3)] hover:text-[var(--ink-1)] hover:bg-black/[0.04] dark:hover:bg-white/[0.04] cursor-pointer transition"
-          >
-            <HelpCircle className="h-4 w-4 shrink-0" />
-            <span className="truncate">Quick Demo Guide</span>
-          </button>
+        <div className="hidden lg:block pt-3 border-t border-[var(--border-subtle)] px-2 text-[10.5px] text-[var(--ink-3)] leading-relaxed">
+          Chisinau-Est 110/10 kV Synthetic Grid Testbed
         </div>
       </aside>
 
@@ -469,26 +459,31 @@ export function App() {
           onControl={handleControl}
         />
 
-        {/* Page Title Row */}
-        <div className="px-4 lg:px-6 pt-4 pb-3 flex flex-wrap items-end justify-between gap-3">
+        {/* Page Title Row + Single Guided Demo Button */}
+        <div className="px-4 lg:px-6 pt-4 pb-3 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl lg:text-2xl font-bold tracking-tight text-[var(--ink-1)]">
               {TAB_TITLES[tab].title}
             </h1>
             <p className="text-xs text-[var(--ink-3)] mt-0.5">{TAB_TITLES[tab].subtitle}</p>
           </div>
-          <div className="text-[11px] font-mono text-[var(--ink-3)]">
-            Catch the False Breaker · Synthetic Moldova-like Testbed
-          </div>
+          <button
+            onClick={() => (pitchStep === null ? runPitchAct(0) : setPitchStep(null))}
+            className="soc-btn-forest px-3.5 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition"
+            title="Walk through a 4-step live demonstration"
+          >
+            <Play className="h-3.5 w-3.5" />
+            {pitchStep === null ? "Start Guided Demo" : "Exit Demo"}
+          </button>
         </div>
 
         <main className="flex-1 px-4 lg:px-6 pb-6 space-y-4 max-w-[1640px] w-full mx-auto">
           {isStaleBackend && !dismissedStaleBanner && (
-            <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.08] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+            <div className="rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span>
-                  Backend server needs a restart to enable Speed controls and Restore Grid — run{" "}
+                  Backend server needs a restart to enable all controls — run{" "}
                   <code className="font-mono px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">
                     uv run uvicorn src.api.app:app --host 0.0.0.0 --port 8000 --reload
                   </code>
@@ -496,7 +491,7 @@ export function App() {
               </div>
               <button
                 onClick={() => setDismissedStaleBanner(true)}
-                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                 title="Dismiss notice"
               >
                 <X className="h-3.5 w-3.5" />
@@ -506,79 +501,73 @@ export function App() {
 
           {tab === "scada" && (
             <>
-              {showGuide && (
-                <div className="soc-card p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="flex items-start gap-2.5">
-                    <div className="h-8 w-8 rounded-full bg-emerald-700/10 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 flex items-center justify-center shrink-0 mt-0.5">
-                      <HelpCircle className="h-4 w-4" />
+              {pitchStep !== null && (
+                <div className="soc-card px-4 py-3 border-emerald-700/35 bg-emerald-700/[0.05] flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-700/15">
+                        STEP {pitchStep + 1} / {PITCH_ACTS.length}
+                      </span>
+                      <span>{PITCH_ACTS[pitchStep].title}</span>
                     </div>
-                    <div>
-                      <div className="text-xs font-semibold text-[var(--ink-1)]">
-                        New here? Try a 30-second interactive demo
-                      </div>
-                      <p className="text-[11px] text-[var(--ink-3)] mt-0.5">
-                        Test how Physics Guard catches spoofed telemetry vs what happens when defense is bypassed, or click any <span className="font-mono text-[var(--ink-2)]">CB_*</span> breaker on the mimic.
-                      </p>
-                    </div>
+                    <p className="text-xs text-[var(--ink-2)] mt-0.5">
+                      {PITCH_ACTS[pitchStep].caption}
+                    </p>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 text-xs shrink-0">
+                    {pitchStep < PITCH_ACTS.length - 1 ? (
+                      <button
+                        onClick={() => runPitchAct(pitchStep + 1)}
+                        className="soc-btn-forest px-3 py-1.5 rounded-lg font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        Next Step <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => {
+                          setPitchStep(null);
+                          setTab("benchmark");
+                        }}
+                        className="soc-btn-forest px-3 py-1.5 rounded-lg font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        Open Before vs After <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
-                      onClick={runDemoStep1}
-                      title="Watch Physics Guard block a blind trip"
-                      className="soc-btn-forest px-3 py-1.5 rounded-full text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition"
+                      onClick={() => setPitchStep(null)}
+                      className="soc-btn-outline px-2.5 py-1.5 rounded-lg cursor-pointer"
                     >
-                      <ShieldCheck className="h-3.5 w-3.5" /> 1. Attack (Protected)
-                    </button>
-                    <button
-                      onClick={runDemoStep2}
-                      title="See hospital blackout without defense"
-                      className="px-3 py-1.5 rounded-full text-[11px] font-medium flex items-center gap-1.5 border border-red-600/35 bg-red-600/10 text-red-700 dark:text-red-300 hover:bg-red-600/20 cursor-pointer transition"
-                    >
-                      <ShieldOff className="h-3.5 w-3.5" /> 2. Attack (Unprotected)
-                    </button>
-                    <button
-                      onClick={runDemoStep3}
-                      title="Re-arm defense, clear scenarios, and close all breakers"
-                      className="soc-btn-outline px-3 py-1.5 rounded-full text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" /> 3. Restore &amp; Re-arm
-                    </button>
-                    <button
-                      onClick={() => toggleGuide(false)}
-                      className="p-1.5 rounded-full text-[var(--ink-3)] hover:text-[var(--ink-1)] hover:bg-[var(--bg-inset)] cursor-pointer transition"
-                      title="Hide quick demo guide"
-                    >
-                      <X className="h-3.5 w-3.5" />
+                      Exit
                     </button>
                   </div>
                 </div>
               )}
 
               {(det?.is_alert || blockedNow.length > 0) && (
-                <div className="rounded-xl border border-red-500/35 bg-red-500/[0.08] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 text-red-700 dark:text-red-200">
+                <div className="rounded-lg border border-red-500/35 border-l-[3px] border-l-red-600 bg-[var(--bg-card)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-[var(--ink-1)] min-w-0">
                     <ShieldAlert className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0" />
-                    <span className="font-semibold font-mono">{det?.predicted_attack}</span>
-                    <span className="opacity-85">
-                      — {det?.evidence[0] ?? "Physical state-estimation invariant violated"}
+                    <span className="font-semibold text-red-700 dark:text-red-400 shrink-0">
+                      {(det?.predicted_attack && ATTACK_META[det.predicted_attack]?.title) || "Security Alert"}:
+                    </span>
+                    <span className="text-[var(--ink-2)] truncate">
+                      {det?.evidence[0]
+                        ? humanizeEvidence(det.evidence[0])
+                        : "Suspicious sensor or switch activity detected."}
                     </span>
                   </div>
                   <button
                     onClick={() => setTab("forensics")}
-                    className="text-emerald-800 dark:text-emerald-400 hover:underline font-semibold cursor-pointer"
+                    className="text-[var(--ink-1)] hover:underline font-semibold cursor-pointer shrink-0"
                   >
-                    Open Forensics →
+                    See Activity Log →
                   </button>
                 </div>
               )}
 
+              {/* Spacious 2-Column Layout (8 Main + 4 Sidebar) */}
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-                <div className="xl:col-span-3">
-                  <GridHealthPanel state={state} isDark={isDark} />
-                </div>
-
-                <div className="xl:col-span-6 space-y-4">
+                <div className="xl:col-span-8 space-y-4">
                   <SingleLineDiagram
                     topology={topology}
                     state={state}
@@ -586,26 +575,28 @@ export function App() {
                     onBreakerCommand={handleBreakerCommand}
                   />
 
-                  {/* Donezo-Inspired 4-Column KPI Row (Featured Forest Emerald Hero Card + 3 Clean White Cards) */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div className="soc-card-forest p-4">
-                      <div className="flex items-center justify-between text-[11px] text-emerald-100/90 font-medium">
-                        <span>Load Served</span>
-                        <span className="h-2 w-2 rounded-full bg-emerald-300" />
+                  {/* Clean 3-Card Summary Row */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="soc-card p-4">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)] font-medium">
+                        <span>Power Delivered</span>
+                        <span className="h-2 w-2 rounded-full bg-emerald-600" />
                       </div>
-                      <div className="text-2xl font-bold text-white mt-1.5 tabular-nums">
+                      <div className="text-2xl font-bold text-[var(--ink-1)] mt-1.5 tabular-nums">
                         {kpis ? kpis.total_served_mw.toFixed(1) : "--"}
-                        <span className="text-xs text-emerald-100/75 font-medium ml-1">MW</span>
+                        <span className="text-xs text-[var(--ink-3)] font-medium ml-1">MW</span>
                       </div>
-                      <div className="text-[10px] text-emerald-100/80 mt-1 font-mono">
-                        PV +{kpis ? kpis.pv_gen_mw.toFixed(2) : "0.00"} MW
+                      <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-1 font-mono">
+                        Solar +{kpis ? kpis.pv_gen_mw.toFixed(2) : "0.00"} MW
                       </div>
                     </div>
 
                     <div className="soc-card p-4">
                       <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)] font-medium">
-                        <span>Energy Shed</span>
-                        <span className="h-2 w-2 rounded-full bg-red-500" />
+                        <span>Power Lost</span>
+                        {(kpis?.cumulative_mwh_shed ?? 0) > 0.01 && (
+                          <span className="h-2 w-2 rounded-full bg-red-500" />
+                        )}
                       </div>
                       <div
                         className={`text-2xl font-bold mt-1.5 tabular-nums ${
@@ -617,36 +608,25 @@ export function App() {
                         {kpis ? kpis.cumulative_mwh_shed.toFixed(2) : "0.00"}
                         <span className="text-xs text-[var(--ink-3)] font-medium ml-1">MWh</span>
                       </div>
-                      <div className="text-[10px] text-[var(--ink-3)] mt-1 font-mono">
-                        Now {kpis ? kpis.unsupplied_mw.toFixed(2) : "0.00"} MW lost
+                      <div className="text-[11px] text-[var(--ink-3)] mt-1">
+                        {(kpis?.unsupplied_mw ?? 0) > 0.05
+                          ? `${kpis?.unsupplied_mw.toFixed(2)} MW outage now`
+                          : "All buildings powered"}
                       </div>
                     </div>
 
                     <div className="soc-card p-4">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)] font-medium">
-                        <span>Energy Saved</span>
-                        <span className="h-2 w-2 rounded-full bg-emerald-600" />
+                      <div className="text-[11px] text-[var(--ink-2)] font-medium">
+                        Attacks Blocked
                       </div>
                       <div className="text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1.5 tabular-nums">
-                        {kpis ? kpis.estimated_mwh_saved.toFixed(1) : "0.0"}
-                        <span className="text-xs text-[var(--ink-3)] font-medium ml-1">MWh</span>
+                        {kpis?.blocked_commands_total ?? 0}
                       </div>
-                      <div className="text-[10px] text-[var(--ink-3)] mt-1 font-mono">
-                        {kpis?.blocked_commands_total ?? 0} trips blocked
-                      </div>
-                    </div>
-
-                    <div className="soc-card p-4">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)] font-medium">
-                        <span>Max Residual</span>
-                        <span className="h-2 w-2 rounded-full bg-amber-500" />
-                      </div>
-                      <div className="text-2xl font-bold text-[var(--ink-1)] mt-1.5 tabular-nums">
-                        {det ? det.max_z_score.toFixed(2) : "0.00"}
-                        <span className="text-xs text-[var(--ink-3)] font-medium ml-1">σ</span>
-                      </div>
-                      <div className="text-[10px] text-[var(--ink-3)] mt-1 font-mono">
-                        KCL {det ? det.max_kcl_mw.toFixed(3) : "0.000"} MW
+                      <div className="text-[11px] text-[var(--ink-3)] mt-1 font-mono">
+                        {kpis ? kpis.estimated_mwh_saved.toFixed(1) : "0.0"} MWh saved
+                        {(kpis?.flisr_mwh_saved ?? 0) > 0
+                          ? ` (+${kpis?.flisr_mwh_saved?.toFixed(1)} backup)`
+                          : ""}
                       </div>
                     </div>
                   </div>
@@ -654,7 +634,8 @@ export function App() {
                   <TelemetryCharts state={state} topology={topology} isDark={isDark} />
                 </div>
 
-                <div className="xl:col-span-3">
+                <div className="xl:col-span-4 space-y-4">
+                  <GridHealthPanel state={state} isDark={isDark} />
                   <AttackControlPanel state={state} isDark={isDark} onTrigger={handleTriggerAttack} />
                 </div>
               </div>
@@ -691,10 +672,10 @@ export function App() {
           <div className="max-w-[1640px] mx-auto flex flex-wrap items-center justify-between gap-2">
             <span>
               {topology?.disclaimer ??
-                "Synthetic Moldova-like defensive OT/SCADA research testbed. No real utility data or hardware connected."}
+                "Simulated city power grid for cybersecurity testing. No real utility equipment is connected."}
             </span>
             <span className="font-mono">
-              WS: {wsConnected ? "connected" : "reconnecting"} · Speed: {state?.speed_hz ?? 1}×
+              {wsConnected ? "Live" : "Reconnecting"} · {state?.speed_hz ?? 1}×
             </span>
           </div>
         </footer>

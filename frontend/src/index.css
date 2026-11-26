@@ -4,32 +4,32 @@
 @layer base {
   :root {
     --bg-canvas: #f3f4f6;
-    --bg-rail: #fafafa;
+    --bg-rail: #ffffff;
     --bg-header: #ffffff;
     --bg-card: #ffffff;
-    --bg-inset: #f7f8fa;
-    --bg-pill: #f3f4f6;
+    --bg-inset: #f8f9fa;
+    --bg-pill: #eef0f3;
     --bg-pill-active: #ffffff;
-    --border-subtle: #e5e7eb;
-    --border-strong: #d1d5db;
+    --border-subtle: #e0e4e8;
+    --border-strong: #c8cfd8;
     --ink-1: #111827;
     --ink-2: #4b5563;
     --ink-3: #6b7280;
-    --accent-forest: #166534;
-    --accent-forest-deep: #14532d;
-    --accent-emerald: #15803d;
+    --accent-forest: #059669;
+    --accent-forest-deep: #047857;
+    --accent-emerald: #059669;
   }
 
   html.dark {
-    --bg-canvas: #09090b;
-    --bg-rail: #0b0c0f;
-    --bg-header: #0b0c0f;
-    --bg-card: #111215;
-    --bg-inset: #0c0d10;
-    --bg-pill: #141519;
-    --bg-pill-active: #22252e;
-    --border-subtle: #22242a;
-    --border-strong: #323642;
+    --bg-canvas: #0b0d10;
+    --bg-rail: #101318;
+    --bg-header: #101318;
+    --bg-card: #12151b;
+    --bg-inset: #0e1116;
+    --bg-pill: #181c24;
+    --bg-pill-active: #252b36;
+    --border-subtle: #222732;
+    --border-strong: #343b4a;
     --ink-1: #f4f4f5;
     --ink-2: #a1a1aa;
     --ink-3: #71717a;
@@ -64,29 +64,27 @@
 .soc-card {
   background-color: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  border-radius: 16px;
+  border-radius: 8px;
 }
 
 .soc-card-forest {
-  background: linear-gradient(145deg, #1b6f3e 0%, #14532d 62%, #0e3b21 100%);
-  border: 1px solid rgba(20, 83, 45, 0.45);
-  box-shadow: 0 6px 18px rgba(20, 83, 45, 0.16);
+  background-color: #0b5d3b;
+  border: 1px solid #094c30;
   color: #ffffff;
-  border-radius: 16px;
+  border-radius: 8px;
 }
 
 .soc-card-dark-forest {
-  background: linear-gradient(145deg, #0d2e1b 0%, #07190f 100%);
-  border: 1px solid rgba(22, 101, 52, 0.35);
+  background-color: #111827;
+  border: 1px solid #1f2937;
   color: #ffffff;
-  border-radius: 16px;
+  border-radius: 8px;
 }
 
 .soc-card-inner {
   background-color: var(--bg-inset);
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: 6px;
 }
 
 .soc-pill {
@@ -95,13 +93,23 @@
 }
 
 .soc-btn-forest {
-  background: linear-gradient(180deg, #166534 0%, #14532d 100%);
-  border: 1px solid #14532d;
+  background-color: #111827;
+  border: 1px solid #111827;
   color: #ffffff;
 }
 
 .soc-btn-forest:hover {
-  background: linear-gradient(180deg, #15803d 0%, #166534 100%);
+  background-color: #1f2937;
+}
+
+html.dark .soc-btn-forest {
+  background-color: #f4f4f5;
+  border: 1px solid #f4f4f5;
+  color: #09090b;
+}
+
+html.dark .soc-btn-forest:hover {
+  background-color: #e4e4e7;
 }
 
 .soc-btn-outline {

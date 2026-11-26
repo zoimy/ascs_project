@@ -107,11 +107,45 @@ export interface DetectionState {
   max_kcl_mw: number;
   replay_score: number;
   topology_mismatch_count: number;
+  wls_converged?: boolean;
+  wls_bad_data_detected?: boolean;
+  wls_chi2?: number;
+  estimated_buses?: Record<string, { vm_pu: number; p_mw?: number; q_mvar?: number }>;
+  detection_latency_ms?: number;
+  rtu_latency_ms?: Record<string, number>;
   affected_assets: string[];
   evidence: string[];
   command_decisions: CommandDecision[];
   bus_kcl_mw?: Record<string, number>;
   line_max_z?: Record<string, number>;
+}
+
+export interface FlisrEvent {
+  tick: number;
+  sim_hour: number;
+  action: string;
+  breaker_id: string;
+  restored_mw: number;
+  restored_buses: string[];
+  reason: string;
+}
+
+export interface AblationReport {
+  master_seed: number;
+  modes: Record<
+    string,
+    {
+      scenario_tpr: number;
+      tick_tpr: number;
+      fpr: number;
+      mean_latency_ticks: number | null;
+    }
+  >;
+  roc_sweep: {
+    z_threshold: number;
+    tick_tpr: number;
+    fpr: number;
+  }[];
 }
 
 export interface CyberNode {
@@ -149,6 +183,7 @@ export interface TwinState {
   sim_time_str: string;
   running: boolean;
   defense_armed: boolean;
+  flisr_enabled?: boolean;
   speed_hz: number;
   mqtt_mode: string;
   mqtt_published_count: number;
@@ -162,6 +197,8 @@ export interface TwinState {
     cumulative_mwh_shed: number;
     estimated_mwh_saved: number;
     blocked_commands_total: number;
+    flisr_restorations_total?: number;
+    flisr_mwh_saved?: number;
   };
   buses: Record<string, BusState>;
   lines: Record<string, LineState>;
@@ -214,6 +251,7 @@ export interface TwinState {
     evidence: string[];
     blocked_commands: CommandDecision[];
   }[];
+  flisr_events?: FlisrEvent[];
 }
 
 export interface BenchmarkReport {
