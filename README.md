@@ -70,5 +70,8 @@ uv run python -m src.evaluation.benchmark
 
 ### 4. Full Stack with Real Mosquitto MQTT Broker (Docker)
 ```bash
-docker compose up --build
+docker compose up -d --build   # always --build after pulling, or old images are reused
+docker compose down            # stop; keeps the saved benchmark report
+docker compose down -v         # stop AND delete the saved benchmark report
 ```
+Open **http://localhost:5173**. The sealed benchmark ("Run Full Test Suite" in *Before vs After*) takes about 8–10 minutes, and only one run is allowed at a time. Its report is stored on the `benchmark-data` volume, so it survives `down`, rebuilds and restarts. Run it once before a demo rather than during it, because it slows the live twin.

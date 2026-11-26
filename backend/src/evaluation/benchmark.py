@@ -289,6 +289,7 @@ def run_sealed_benchmark(
     }
 
     if save_path is not None:
+        save_path.parent.mkdir(parents=True, exist_ok=True)
         save_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     return report
@@ -647,7 +648,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path(__file__).resolve().parents[2] / "benchmark_report.json",
+        default=SETTINGS.benchmark_report_path,
         help="Output path for the JSON benchmark report.",
     )
     args = parser.parse_args()

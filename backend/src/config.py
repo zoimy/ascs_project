@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+_DEFAULT_REPORT_PATH = Path(__file__).resolve().parents[1] / "benchmark_report.json"
 
 
 @dataclass(frozen=True)
 class Settings:
+    # Where the sealed benchmark report is written and loaded at startup. Docker points
+    # this at a named volume so the report survives `docker compose down` and rebuilds.
+    benchmark_report_path: Path = Path(os.getenv("BENCHMARK_REPORT_PATH", str(_DEFAULT_REPORT_PATH)))
     mqtt_host: str = os.getenv("MQTT_HOST", "127.0.0.1")
     mqtt_port: int = int(os.getenv("MQTT_PORT", "1883"))
     mqtt_topic_prefix: str = os.getenv("MQTT_TOPIC_PREFIX", "moldova/scada/iec104")

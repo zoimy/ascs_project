@@ -15,6 +15,11 @@ services:
     environment:
       - MQTT_HOST=mosquitto
       - MQTT_PORT=1883
+      - BENCHMARK_REPORT_PATH=/app/data/benchmark_report.json
+    volumes:
+      # Keeps the latest benchmark report across `down`, rebuilds and restarts.
+      # Delete it with `docker compose down -v`.
+      - benchmark-data:/app/data
     ports:
       - "8000:8000"
     depends_on:
@@ -30,3 +35,6 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+volumes:
+  benchmark-data:
