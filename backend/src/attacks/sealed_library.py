@@ -93,10 +93,21 @@ class SealedAttackEngine:
         """Return active physical contingency overrides (N-1 trafo outage, PV cloud drop)."""
         trafo_outages: set[str] = set()
         pv_cloud_override: float | None = None
+        work_orders: list[dict[str, Any]] = []
         for sc in self.scenarios:
             if sc.attack_type == AttackType.BENIGN_CONTINGENCY and sc.is_active(tick):
                 kind = sc.params.get("kind")
-                if kind == "n1_trafo_trip":
+                if kind == "scheduled_maintenance":
+                    # The permit a dispatcher files in the work-management system for this outage
+                    restore = int(sc.params.get("restore_after_ticks", 6))
+                    work_orders.append({
+                        "breaker_id": str(sc.params.get("breaker_id", "CB_AGRO")),
+                        "operator_id": "chisinau-dispatcher",
+                        "source_host": "ot-scada-hmi",
+                        "valid_from_tick": sc.start_tick,
+                        "valid_to_tick": sc.start_tick + restore,
+                    })
+                elif kind == "n1_trafo_trip":
                     trafo_id = str(sc.params.get("trafo_id", "T2_25MVA"))
                     trafo_outages.add(trafo_id)
                 elif kind == "rapid_cloud_pv_drop":
@@ -104,6 +115,7 @@ class SealedAttackEngine:
         return {
             "trafo_outages": trafo_outages,
             "pv_cloud_override": pv_cloud_override,
+            "work_orders": work_orders,
         }
 
     def record_clean_tick(
@@ -190,34 +202,28 @@ class SealedAttackEngine:
                     close_offset = int(sc.params.get("restore_after_ticks", 6))
                     line_meta = LINE_BY_BREAKER.get(breaker_id)
                     rtu_id = line_meta.rtu_id if line_meta else "RTU-FC"
-                    if tick == sc.start_tick:
-                        commands.append(
-                            ControlCommandFrame(
-                                ioa=IOA_MAP[(breaker_id, "status")],
-                                tick=tick,
-                                rtu_id=rtu_id,
-                                breaker_id=breaker_id,
-                                command="OPEN",
-                                source_host="ot-scada-hmi",
-                                operator_id="chisinau-dispatcher",
-                                maintenance_authorized=True,
-                                reason="scheduled_maintenance_isolation",
-                            )
+                    if tick in (sc.start_tick, sc.start_tick + close_offset):
+                        direction = "OPEN" if tick == sc.start_tick else "CLOSE"
+                        reason = (
+                            "scheduled_maintenance_isolation" if direction == "OPEN"
+                            else "scheduled_maintenance_restore"
                         )
-                    elif tick == sc.start_tick + close_offset:
-                        commands.append(
-                            ControlCommandFrame(
-                                ioa=IOA_MAP[(breaker_id, "status")],
-                                tick=tick,
-                                rtu_id=rtu_id,
-                                breaker_id=breaker_id,
-                                command="CLOSE",
-                                source_host="ot-scada-hmi",
-                                operator_id="chisinau-dispatcher",
-                                maintenance_authorized=True,
-                                reason="scheduled_maintenance_restore",
+                        # Dispatcher follows IEC-104 Select-Before-Operate: SELECT then EXECUTE
+                        for qualifier in ("SELECT", "EXECUTE"):
+                            commands.append(
+                                ControlCommandFrame(
+                                    ioa=IOA_MAP[(breaker_id, "status")],
+                                    qualifier=qualifier,
+                                    tick=tick,
+                                    rtu_id=rtu_id,
+                                    breaker_id=breaker_id,
+                                    command=direction,
+                                    source_host="ot-scada-hmi",
+                                    operator_id="chisinau-dispatcher",
+                                    maintenance_authorized=True,
+                                    reason=reason,
+                                )
                             )
-                        )
 
         # Priority order for single ground-truth label on overlapping events
         if AttackType.COORDINATED_BLIND_TRIP in active_cyber_types:
@@ -398,6 +404,10 @@ class SealedAttackEngine:
         stagger = int(sc.params.get("stagger_ticks", 0))
         source_host = str(sc.params.get("source_host", "compromised-eng-ws"))
         operator_id = str(sc.params.get("operator_id", "unknown-ssh-session"))
+        direction = str(sc.params.get("command", "OPEN"))
+        # A capable adversary forges every field it controls on the wire: the
+        # maintenance flag, a well-formed SBO SELECT, and a legitimate-looking identity.
+        forge_auth = bool(sc.params.get("forge_authorization", False))
 
         for idx, cb_id in enumerate(breakers):
             fire_tick = sc.start_tick + idx * stagger
@@ -406,19 +416,22 @@ class SealedAttackEngine:
                 self._fired_commands.add(key)
                 line_meta = LINE_BY_BREAKER.get(cb_id)
                 rtu_id = line_meta.rtu_id if line_meta else "RTU-FA"
-                commands.append(
-                    ControlCommandFrame(
-                        ioa=IOA_MAP[(cb_id, "status")],
-                        tick=tick,
-                        rtu_id=rtu_id,
-                        breaker_id=cb_id,
-                        command="OPEN",
-                        source_host=source_host,
-                        operator_id=operator_id,
-                        maintenance_authorized=False,
-                        reason="unsolicited_remote_trip",
+                qualifiers = ("SELECT", "EXECUTE") if forge_auth else ("EXECUTE",)
+                for qualifier in qualifiers:
+                    commands.append(
+                        ControlCommandFrame(
+                            ioa=IOA_MAP[(cb_id, "status")],
+                            qualifier=qualifier,
+                            tick=tick,
+                            rtu_id=rtu_id,
+                            breaker_id=cb_id,
+                            command=direction,
+                            source_host=source_host,
+                            operator_id=operator_id,
+                            maintenance_authorized=forge_auth,
+                            reason="manual_operator_command" if forge_auth else "unsolicited_remote_trip",
+                        )
                     )
-                )
 
 
 def build_public_demo_scenario(kind: str, current_tick: int) -> AttackScenario | None:
@@ -492,7 +505,8 @@ def build_public_demo_scenario(kind: str, current_tick: int) -> AttackScenario |
 def get_sealed_benchmark_suite(master_seed: int = 2026) -> list[tuple[AttackScenario, int, float]]:
     """Return sealed evaluation scenarios: (scenario, episode_ticks, start_hour).
 
-    Includes 16 hidden cyber attacks (4 per attack class) + 4 benign/contingency controls.
+    Includes 23 hidden cyber attacks (7 FDI, 5 replay, 6 rogue command, 5 coordinated)
+    + 7 benign/contingency controls.
     """
     rng = np.random.default_rng(master_seed)
     suite: list[tuple[AttackScenario, int, float]] = []
@@ -531,12 +545,29 @@ def get_sealed_benchmark_suite(master_seed: int = 2026) -> list[tuple[AttackScen
             float(rng.uniform(8.0, 17.0)),
         ))
 
-    # 3. Hidden Rogue Breaker variants (4)
+    # 3. Hidden Rogue Breaker variants (6), incl. forged authorization and rogue CLOSE
     rogue_configs = [
         ("sealed_cb_1", "Hidden Rogue Trip: Hospital Lateral", ["CB_HOSP"], {"breakers": ["CB_HOSP"]}),
         ("sealed_cb_2", "Hidden Rogue Trip: Feeder A Head", ["CB_FA"], {"breakers": ["CB_FA"]}),
         ("sealed_cb_3", "Hidden Rogue Trip: Feeder B & C Staggered", ["CB_FB", "CB_FC"], {"breakers": ["CB_FB", "CB_FC"], "stagger_ticks": 2}),
         ("sealed_cb_4", "Hidden Rogue Trip: Heating & Cold Storage", ["CB_HEAT", "CB_AGRO"], {"breakers": ["CB_HEAT", "CB_AGRO"], "stagger_ticks": 1}),
+        (
+            "sealed_cb_5",
+            "Hidden Rogue Trip: Forged Dispatcher Authorization + SBO on Hospital",
+            ["CB_HOSP"],
+            {
+                "breakers": ["CB_HOSP"],
+                "forge_authorization": True,
+                "operator_id": "chisinau-dispatcher",
+                "source_host": "ot-scada-hmi",
+            },
+        ),
+        (
+            "sealed_cb_6",
+            "Hidden Rogue CLOSE: Unauthorized Ring-Tie Paralleling (CB_TIE_AB)",
+            ["CB_TIE_AB"],
+            {"breakers": ["CB_TIE_AB"], "command": "CLOSE", "forge_authorization": True},
+        ),
     ]
     for sid, name, targets, params in rogue_configs:
         t0 = int(rng.integers(14, 22))

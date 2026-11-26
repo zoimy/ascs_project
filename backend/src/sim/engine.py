@@ -16,6 +16,7 @@ from src.attacks.taxonomy import AttackScenario, GRIDATTACKSIM_TAXONOMY
 from src.config import SETTINGS
 from src.cyber.lateral_movement import CyberKillChainEnv
 from src.detector.anomaly_model import DetectionResult, HybridPhysicsAnomalyDetector
+from src.detector.physics_se import WorkOrder
 from src.grid.moldova_feeder import GridSnapshot, MoldovaFeederTwin
 from src.grid.topology_meta import BUSES, LINES, LINE_BY_BREAKER
 from src.telemetry.bus import TelemetryBus
@@ -161,6 +162,17 @@ class DigitalTwinEngine:
             rtu_id = lmeta.rtu_id if lmeta else "RTU-SUB"
             cmd_dir: str = "CLOSE" if command.upper() == "CLOSE" else "OPEN"
             if maintenance_authorized:
+                # The operator console is the trusted channel: approving the action here
+                # issues the work order the detector checks EXECUTE frames against.
+                self.detector.physics.issue_work_order(
+                    WorkOrder(
+                        breaker_id=breaker_id,
+                        operator_id=operator_id,
+                        source_host=source_host,
+                        valid_from_tick=self.tick + 1,
+                        valid_to_tick=self.tick + 3,
+                    )
+                )
                 # Authorized operator follows IEC-104 Select-Before-Operate (SELECT -> EXECUTE)
                 sel_id = f"sbo-{self.tick + 1}-{breaker_id}"
                 self._pending_commands.append(
@@ -247,6 +259,9 @@ class DigitalTwinEngine:
             for tid in self.feeder.trafo_idx:
                 self.feeder.set_transformer_in_service(tid, tid not in trafo_outages)
             self.feeder.set_pv_cloud_override(contingencies["pv_cloud_override"])
+            # Planned-outage permits come from the work-management system, not the wire
+            for wo in contingencies["work_orders"]:
+                self.detector.physics.issue_work_order(WorkOrder(**wo))
 
             # 3. Solve physical grid truth & add sensor noise
             truth, scheduled = self.feeder.step(tick=self.tick, sim_hour=self.sim_hour)
@@ -427,18 +442,19 @@ class DigitalTwinEngine:
 
     def _publish_frames(self, wire: Any, commands: list[ControlCommandFrame]) -> None:
         for sp in wire.sp_frames:
-            payload = sp.model_dump()
-            if sp.ioa in wire.replayed_ioas:
-                payload["wire_tag"] = "REPLAYED"
-            self.bus.publish(f"status/{sp.rtu_id}/{sp.breaker_id}", payload)
+            tag = "REPLAYED" if sp.ioa in wire.replayed_ioas else None
+            self.bus.publish(f"status/{sp.rtu_id}/{sp.breaker_id}", sp.model_dump(), ui_tag=tag)
 
         for me in wire.me_frames:
-            payload = me.model_dump()
             if me.ioa in wire.tampered_ioas:
-                payload["wire_tag"] = "FDI_TAMPERED"
+                tag = "FDI_TAMPERED"
             elif me.ioa in wire.replayed_ioas:
-                payload["wire_tag"] = "REPLAYED"
-            self.bus.publish(f"telemetry/{me.rtu_id}/{me.asset_id}/{me.metric}", payload)
+                tag = "REPLAYED"
+            else:
+                tag = None
+            self.bus.publish(
+                f"telemetry/{me.rtu_id}/{me.asset_id}/{me.metric}", me.model_dump(), ui_tag=tag
+            )
 
         for cmd in commands:
             self.bus.publish(f"command/{cmd.rtu_id}/{cmd.breaker_id}", cmd.model_dump())
