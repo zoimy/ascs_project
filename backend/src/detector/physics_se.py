@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandapower as pp
 import pandapower.estimation as pp_est
+from scipy.stats import chi2 as chi2_dist
 
 from src.config import SETTINGS
 from src.grid.moldova_feeder import GridSnapshot
@@ -181,6 +182,9 @@ class WlsStateEstimator:
         if len(self.net.measurement) < 6:
             return WlsEstimationResult(False, False, 0.0, 0, {})
 
+        # pandapower's estimator raises a variety of exception types across versions
+        # (e.g. AttributeError on internal solver state when the gain matrix is singular),
+        # so any failure here degrades to "WLS unavailable" instead of crashing the detector.
         try:
             converged = bool(
                 pp_est.estimate(
@@ -190,28 +194,26 @@ class WlsStateEstimator:
                     calculate_voltage_angles=True,
                 )
             )
-        except (ValueError, np.linalg.LinAlgError, RuntimeError) as exc:
-            logger.warning("WLS state estimation failed to converge: %s", exc)
+        except Exception as exc:  # noqa: BLE001 - third-party solver, see comment above
+            logger.warning("WLS state estimation failed: %s", exc)
             return WlsEstimationResult(False, False, 0.0, 0, {})
 
         if not converged:
             return WlsEstimationResult(False, False, 0.0, 0, {})
 
-        # Compute chi-squared bad-data test and weighted residual norm
-        bad_data = False
-        try:
-            bad_data = bool(pp_est.chi2_analysis(self.net, init="flat", calculate_voltage_angles=True))
-        except (ValueError, np.linalg.LinAlgError, RuntimeError) as exc:
-            logger.warning("WLS chi2_analysis failed: %s", exc)
-
+        # Chi-squared bad-data test computed from the converged estimate above.
+        # (pp_est.chi2_analysis re-runs the estimator and crashes on pandapower 3.x
+        # when that second run fails, so the test is evaluated directly here.)
         wls_chi2 = self._compute_weighted_residual_sum()
+        bad_data = wls_chi2 > self._chi2_critical_value()
+
         removed = 0
         if bad_data:
             before_count = len(self.net.measurement)
             try:
                 pp_est.remove_bad_data(self.net, init="flat", calculate_voltage_angles=True)
                 removed = max(0, before_count - len(self.net.measurement))
-            except (ValueError, np.linalg.LinAlgError, RuntimeError) as exc:
+            except Exception as exc:  # noqa: BLE001 - third-party solver
                 logger.warning("WLS remove_bad_data failed: %s", exc)
 
         estimated_buses: dict[str, dict[str, float]] = {}
@@ -236,6 +238,20 @@ class WlsStateEstimator:
             removed_measurements=removed,
             estimated_buses=estimated_buses,
         )
+
+    def _chi2_critical_value(self, prob_false: float = 0.05) -> float:
+        """Critical J for the chi-squared test with dof = measurements - state variables.
+
+        State variables are |V| and angle for every estimated bus, minus the slack angle.
+        Returns +inf when the system has no redundancy, so no bad data is flagged.
+        """
+        n_buses = 0
+        if hasattr(self.net, "res_bus_est") and len(self.net.res_bus_est) > 0:
+            n_buses = int(self.net.res_bus_est["vm_pu"].notna().sum())
+        dof = len(self.net.measurement) - (2 * n_buses - 1)
+        if dof <= 0:
+            return math.inf
+        return float(chi2_dist.ppf(1.0 - prob_false, dof))
 
     def _compute_weighted_residual_sum(self) -> float:
         """Compute J(x_hat) = sum(((z_i - h_i(x_hat)) / sigma_i)^2) across measurements."""
