@@ -120,6 +120,14 @@ export function humanizeEvidence(raw: string): string {
     return "Whole-grid physics check confirmed incoming sensor numbers break electrical laws.";
   }
 
+  const closeMatch = raw.match(/Rogue CLOSE on (?:normally-open )?(CB_[\w]+)/i);
+  if (closeMatch) {
+    const cb = ASSET_NAMES[closeMatch[1]] ?? closeMatch[1];
+    return /normally-open/i.test(raw)
+      ? `Blocked an unauthorized command to close ${cb} — joining two feeders needs an approved work order.`
+      : `Blocked an unauthorized command to re-close ${cb} right after a protection trip — it could re-energize the fault.`;
+  }
+
   const blockMatch = raw.match(/(?:BLOCK|Blocked)[^A-Z0-9]*(CB_[\w]+)/i);
   if (blockMatch || /unauthorized/i.test(raw) || /rogue/i.test(raw)) {
     const cb = blockMatch ? ASSET_NAMES[blockMatch[1]] ?? blockMatch[1] : "a power switch";
@@ -164,11 +172,14 @@ export function humanizeFrame(payload: Record<string, unknown>): HumanFrameSumma
       ? "info"
       : "normal";
 
+  // A command frame's maintenance_authorized flag is attacker-controllable: it is only a
+  // claim. Whether the command was actually approved is the detector's decision (work order
+  // + SBO), shown in the alerts log — so the inspector must not label it "Approved" here.
   const statusLabel =
     asdu === "C_SC_NA_1"
       ? payload.maintenance_authorized
-        ? "Approved Cmd"
-        : "Rogue Cmd"
+        ? "Claims Approval"
+        : "No Approval"
       : wireTag === "FDI_TAMPERED"
       ? "Fake Data"
       : wireTag === "REPLAYED"
@@ -183,9 +194,11 @@ export function humanizeFrame(payload: Record<string, unknown>): HumanFrameSumma
     return {
       title: `Switch Command: ${cmd} ${breakerName}`,
       area: `${area} · from ${host}`,
-      valueText: payload.maintenance_authorized ? "Authorized" : "Unauthorized",
+      valueText: payload.maintenance_authorized
+        ? "Says authorized (checked against work orders)"
+        : "No authorization claimed",
       statusLabel,
-      tone: payload.maintenance_authorized ? "info" : "danger",
+      tone: payload.maintenance_authorized ? "warn" : "danger",
     };
   }
 
