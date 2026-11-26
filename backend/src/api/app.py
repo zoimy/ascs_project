@@ -13,7 +13,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from src.attacks.taxonomy import AttackType, GRIDATTACKSIM_TAXONOMY
-from src.evaluation.benchmark import run_ab_live_comparison, run_sealed_benchmark
+from src.evaluation.benchmark import (
+    run_ab_live_comparison,
+    run_ablation_benchmark,
+    run_sealed_benchmark,
+)
 from src.grid.topology_meta import LINE_BY_BREAKER, export_topology_dict
 from src.sim.engine import DigitalTwinEngine
 
@@ -273,6 +277,12 @@ async def run_benchmark(req: BenchmarkRunReq | None = Body(default=None)) -> dic
     report = await asyncio.to_thread(run_sealed_benchmark, seed, REPORT_PATH)
     rt.latest_benchmark = report
     return {"available": True, "report": report}
+
+
+@app.post("/api/benchmark/ablation")
+async def run_ablation(req: BenchmarkRunReq | None = Body(default=None)) -> dict[str, Any]:
+    seed = req.seed if req is not None else 2026
+    return await asyncio.to_thread(run_ablation_benchmark, seed)
 
 
 @app.post("/api/ab/run")

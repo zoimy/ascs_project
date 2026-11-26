@@ -190,7 +190,7 @@ class WlsStateEstimator:
                     calculate_voltage_angles=True,
                 )
             )
-        except (ValueError, np.linalg.LinAlgError, RuntimeError) as exc:
+        except (ValueError, np.linalg.LinAlgError, RuntimeError, AttributeError, TypeError, ZeroDivisionError) as exc:
             logger.warning("WLS state estimation failed to converge: %s", exc)
             return WlsEstimationResult(False, False, 0.0, 0, {})
 
@@ -201,7 +201,7 @@ class WlsStateEstimator:
         bad_data = False
         try:
             bad_data = bool(pp_est.chi2_analysis(self.net, init="flat", calculate_voltage_angles=True))
-        except (ValueError, np.linalg.LinAlgError, RuntimeError) as exc:
+        except (ValueError, np.linalg.LinAlgError, RuntimeError, AttributeError, TypeError, ZeroDivisionError) as exc:
             logger.warning("WLS chi2_analysis failed: %s", exc)
 
         wls_chi2 = self._compute_weighted_residual_sum()
@@ -211,7 +211,7 @@ class WlsStateEstimator:
             try:
                 pp_est.remove_bad_data(self.net, init="flat", calculate_voltage_angles=True)
                 removed = max(0, before_count - len(self.net.measurement))
-            except (ValueError, np.linalg.LinAlgError, RuntimeError) as exc:
+            except (ValueError, np.linalg.LinAlgError, RuntimeError, AttributeError, TypeError, ZeroDivisionError) as exc:
                 logger.warning("WLS remove_bad_data failed: %s", exc)
 
         estimated_buses: dict[str, dict[str, float]] = {}
